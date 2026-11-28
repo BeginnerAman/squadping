@@ -51,6 +51,10 @@ object SquadRuntime {
     fun sendSignal(context: Context, signalType: TacticalSignalType) {
         getManager(context).sendTacticalSignal(signalType)
     }
+
+    fun sendChat(context: Context, text: String) {
+        getManager(context).sendChatMessage(text)
+    }
 }
 
 class SquadForegroundService : Service() {

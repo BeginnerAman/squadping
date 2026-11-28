@@ -68,29 +68,45 @@ sealed class MeshPacket {
             return result
         }
     }
+
+    data class Chat(
+        override val msgId: Long,
+        override val originId: String,
+        override val callsign: String,
+        override val ttl: Int,
+        override val hopCount: Int,
+        val text: String,
+        val timestampMs: Long
+    ) : MeshPacket() {
+        override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
+    }
 }
 
 /**
  * Compact binary codec for multi-hop BLE / Wi-Fi Direct mesh packets.
- * Keeps headers minimal so voice and GPS pings stay fast over low-bandwidth links.
+ * Keeps headers minimal so voice, chat, and GPS pings stay fast over low-bandwidth links.
  */
 object PacketCodec {
     private const val MAGIC: Byte = 0x53 // 'S'
     private const val TYPE_BEACON: Byte = 1
     private const val TYPE_SIGNAL: Byte = 2
     private const val TYPE_VOICE: Byte = 3
+    private const val TYPE_CHAT: Byte = 4
     private const val MAX_STRING_BYTES = 64
+    private const val MAX_CHAT_BYTES = 512
     private const val MAX_VOICE_BYTES = 16_384
 
     fun encode(packet: MeshPacket): ByteArray {
-        val originBytes = packet.originId.toByteArray(StandardCharsets.UTF_8).take(MAX_STRING_BYTES).toByteArray()
-        val nameBytes = packet.callsign.toByteArray(StandardCharsets.UTF_8).take(MAX_STRING_BYTES).toByteArray()
+        val originBytes = utf8Bounded(packet.originId, MAX_STRING_BYTES)
+        val nameBytes = utf8Bounded(packet.callsign, MAX_STRING_BYTES)
+        val chatBytes = if (packet is MeshPacket.Chat) utf8Bounded(packet.text, MAX_CHAT_BYTES) else ByteArray(0)
 
         val headerSize = 1 + 1 + 1 + 1 + 8 + 2 + originBytes.size + 2 + nameBytes.size
         val bodySize = when (packet) {
             is MeshPacket.Beacon -> 8 + 8 + 4 + 4 + 8
             is MeshPacket.Signal -> 1 + 8
             is MeshPacket.Voice -> 4 + packet.pcmAudio.size
+            is MeshPacket.Chat -> 8 + 2 + chatBytes.size
         }
 
         val buffer = ByteBuffer.allocate(headerSize + bodySize)
@@ -100,6 +116,7 @@ object PacketCodec {
                 is MeshPacket.Beacon -> TYPE_BEACON
                 is MeshPacket.Signal -> TYPE_SIGNAL
                 is MeshPacket.Voice -> TYPE_VOICE
+                is MeshPacket.Chat -> TYPE_CHAT
             }
         )
         buffer.put(packet.ttl.coerceIn(0, 127).toByte())
@@ -125,6 +142,11 @@ object PacketCodec {
             is MeshPacket.Voice -> {
                 buffer.putInt(packet.pcmAudio.size)
                 buffer.put(packet.pcmAudio)
+            }
+            is MeshPacket.Chat -> {
+                buffer.putLong(packet.timestampMs)
+                buffer.putShort(chatBytes.size.toShort())
+                buffer.put(chatBytes)
             }
         }
         return buffer.array()
@@ -198,10 +220,41 @@ object PacketCodec {
                         pcmAudio = pcm
                     )
                 }
+                TYPE_CHAT -> {
+                    if (buffer.remaining() < 10) return null
+                    val timestampMs = buffer.getLong()
+                    val textLen = buffer.getShort().toInt()
+                    if (textLen < 0 || textLen > MAX_CHAT_BYTES || buffer.remaining() < textLen) return null
+                    val textBytes = ByteArray(textLen)
+                    buffer.get(textBytes)
+                    MeshPacket.Chat(
+                        msgId = msgId,
+                        originId = originId,
+                        callsign = callsign,
+                        ttl = ttl,
+                        hopCount = hopCount,
+                        text = String(textBytes, StandardCharsets.UTF_8),
+                        timestampMs = timestampMs
+                    )
+                }
                 else -> null
             }
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Safely truncates UTF-8 string bytes without splitting a multi-byte character.
+     */
+    private fun utf8Bounded(value: String, maxBytes: Int): ByteArray {
+        val raw = value.toByteArray(StandardCharsets.UTF_8)
+        if (raw.size <= maxBytes) return raw
+        var count = maxBytes
+        // Avoid cutting in the middle of a UTF-8 continuation byte (10xxxxxx)
+        while (count > 0 && (raw[count].toInt() and 0xC0) == 0x80) {
+            count--
+        }
+        return raw.copyOf(count)
     }
 }

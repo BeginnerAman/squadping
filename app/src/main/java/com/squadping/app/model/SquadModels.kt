@@ -1,36 +1,86 @@
 package com.squadping.app.model
 
-enum class SquadMode(val label: String, val defaultMaxGapMeters: Int) {
-    BIKE_CONVOY("Bike Convoy", 350),
-    TREK_FESTIVAL("Trek / Event", 200)
+import kotlin.math.absoluteValue
+
+enum class SquadMode(
+    val title: String,
+    val subtitle: String,
+    val defaultMaxGapMeters: Int,
+    val showSpeedMetrics: Boolean
+) {
+    FRIENDS_HANGOUT("Friends", "Campus, park & fun", 250, false),
+    CROWD_EVENT("Crowd", "Concert, mall & mela", 180, false),
+    TRAVEL_TRAIN("Travel", "Train, bus & trip", 300, true),
+    RIDE_TREK("Ride & Trek", "Convoy & trail", 400, true)
 }
 
 enum class TacticalSignalType(
-    val shortLabel: String,
-    val emoji: String,
-    val alertText: String,
     val isUrgent: Boolean
 ) {
-    CHAI_BREAK("Break", "☕", "Chai / Rest Break!", false),
-    HAZARD_AHEAD("Hazard", "⚠️", "Hazard / Police Ahead!", true),
-    NEED_HELP("Help", "🔧", "Puncture / Gear Help!", true),
-    WAIT_UP("Wait Up", "🛑", "Hold On — Wait Up!", true),
-    SOS_EMERGENCY("SOS", "🆘", "EMERGENCY SOS BEACON!", true)
+    QUICK_ONE(false),
+    QUICK_TWO(true),
+    QUICK_THREE(true),
+    QUICK_FOUR(true),
+    SOS_EMERGENCY(true);
+
+    fun labelFor(mode: SquadMode): String = when (this) {
+        QUICK_ONE -> when (mode) {
+            SquadMode.FRIENDS_HANGOUT -> "Meet Here"
+            SquadMode.CROWD_EVENT -> "At Gate"
+            SquadMode.TRAVEL_TRAIN -> "Tea Stop"
+            SquadMode.RIDE_TREK -> "Break"
+        }
+        QUICK_TWO -> when (mode) {
+            SquadMode.FRIENDS_HANGOUT -> "On My Way"
+            SquadMode.CROWD_EVENT -> "Found Spot"
+            SquadMode.TRAVEL_TRAIN -> "Next Stop"
+            SquadMode.RIDE_TREK -> "Hazard"
+        }
+        QUICK_THREE -> when (mode) {
+            SquadMode.FRIENDS_HANGOUT -> "Ping Me"
+            SquadMode.CROWD_EVENT -> "Need Help"
+            SquadMode.TRAVEL_TRAIN -> "Need Help"
+            SquadMode.RIDE_TREK -> "Assistance"
+        }
+        QUICK_FOUR -> when (mode) {
+            SquadMode.FRIENDS_HANGOUT -> "Wait Up"
+            SquadMode.CROWD_EVENT -> "Wait Here"
+            SquadMode.TRAVEL_TRAIN -> "Hold On"
+            SquadMode.RIDE_TREK -> "Wait Up"
+        }
+        SOS_EMERGENCY -> "Emergency SOS"
+    }
+
+    fun alertMessageFor(mode: SquadMode): String = when (this) {
+        SOS_EMERGENCY -> "EMERGENCY SOS BEACON TRIGGERED"
+        else -> "${labelFor(mode)} signal sent"
+    }
 }
 
 data class SquadConfig(
     val riderId: String,
     val callsign: String,
     val squadCode: String,
-    val mode: SquadMode = SquadMode.BIKE_CONVOY,
-    val maxGapMeters: Int = 350
+    val mode: SquadMode = SquadMode.FRIENDS_HANGOUT,
+    val maxGapMeters: Int = 250,
+    val radioFxEnabled: Boolean = true
 ) {
     val normalizedChannelId: String
-        get() = "com.squadping.mesh." + squadCode
+        get() = "com.squadping.mesh." + normalizedCode
+
+    val normalizedCode: String
+        get() = squadCode
             .trim()
             .uppercase()
             .replace(Regex("[^A-Z0-9_-]"), "")
             .ifEmpty { "OPEN" }
+
+    /**
+     * Deterministic high-contrast color index for Crowd Find-Friend screen beacon
+     * so all members of the same squad code flash the exact same color.
+     */
+    val beaconColorIndex: Int
+        get() = normalizedCode.hashCode().absoluteValue % 5
 }
 
 data class SquadMember(
@@ -56,6 +106,37 @@ data class SquadAlert(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+data class SquadChatMessage(
+    val id: String,
+    val senderId: String,
+    val senderName: String,
+    val text: String,
+    val timestampMs: Long,
+    val isMine: Boolean,
+    val hops: Int = 0
+)
+
+data class VoiceClipItem(
+    val id: String,
+    val senderName: String,
+    val timestampMs: Long,
+    val durationMs: Long,
+    val isMine: Boolean,
+    val pcmBytes: ByteArray
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VoiceClipItem) return false
+        return id == other.id && senderName == other.senderName && pcmBytes.contentEquals(other.pcmBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + pcmBytes.contentHashCode()
+        return result
+    }
+}
+
 data class SquadUiState(
     val isActive: Boolean = false,
     val config: SquadConfig? = null,
@@ -70,8 +151,12 @@ data class SquadUiState(
     val hasGpsLock: Boolean = false,
     val isTransmittingVoice: Boolean = false,
     val isVoiceLocked: Boolean = false,
+    val radioFxEnabled: Boolean = true,
     val activeSpeakerName: String? = null,
     val latestAlert: SquadAlert? = null,
+    val chatMessages: List<SquadChatMessage> = emptyList(),
+    val voiceClips: List<VoiceClipItem> = emptyList(),
+    val playingClipId: String? = null,
     val breadcrumbs: List<Pair<Double, Double>> = emptyList(),
     val packetsRelayed: Int = 0
 )

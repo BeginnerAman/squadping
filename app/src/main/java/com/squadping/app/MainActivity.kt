@@ -2,12 +2,15 @@ package com.squadping.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,13 +37,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
 
         val prefs = getSharedPreferences("squadping_prefs", Context.MODE_PRIVATE)
         val riderId = prefs.getString("rider_id", null) ?: UUID.randomUUID().toString().take(8).also {
             prefs.edit().putString("rider_id", it).apply()
         }
         val savedName = prefs.getString("callsign", "Aman") ?: "Aman"
-        val savedCode = prefs.getString("squad_code", "LADAKH-01") ?: "LADAKH-01"
+        val savedCode = prefs.getString("squad_code", "SQUAD-01") ?: "SQUAD-01"
 
         hasAllPermissions = checkRequiredPermissions()
 
@@ -64,6 +71,7 @@ class MainActivity : ComponentActivity() {
                         initialSquadCode = savedCode,
                         hasAllPermissions = hasAllPermissions,
                         onRequestPermissions = { requestMissingPermissions() },
+                        onShareSquadCode = { code -> shareSquadInvite(code) },
                         onJoinSquad = { config ->
                             prefs.edit()
                                 .putString("callsign", config.callsign)
@@ -78,6 +86,7 @@ class MainActivity : ComponentActivity() {
                         uiState = uiState,
                         keepScreenOn = keepScreenOn,
                         onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
+                        onToggleRadioFx = { manager.toggleRadioFx() },
                         onPttPress = { manager.startVoiceTransmission(lockMode = false) },
                         onPttRelease = { manager.stopVoiceTransmission(playBeep = true) },
                         onToggleHandsFreeMic = {
@@ -88,6 +97,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendSignal = { sig -> SquadRuntime.sendSignal(this, sig) },
+                        onSendChat = { text -> SquadRuntime.sendChat(this, text) },
+                        onReplayClip = { clip -> manager.replayVoiceClip(clip) },
                         onClearAlert = { manager.clearAlert() },
                         onLeaveSquad = { SquadRuntime.stopSquad(this) }
                     )
@@ -99,6 +110,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasAllPermissions = checkRequiredPermissions()
+    }
+
+    private fun shareSquadInvite(code: String) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "Join my SquadPing offline channel! Open SquadPing, turn on Bluetooth + Wi-Fi + GPS, and enter code: $code"
+            )
+        }
+        startActivity(Intent.createChooser(shareIntent, "Invite to Squad"))
     }
 
     private fun requiredPermissions(): Array<String> {
