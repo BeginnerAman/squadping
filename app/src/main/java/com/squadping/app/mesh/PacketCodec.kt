@@ -1,5 +1,6 @@
 package com.squadping.app.mesh
 
+import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.TacticalSignalType
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -23,6 +24,7 @@ sealed class MeshPacket {
         val longitude: Double,
         val speedKmh: Float,
         val batteryPct: Int,
+        val allowBuzz: Boolean,
         val timestampMs: Long
     ) : MeshPacket() {
         override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
@@ -35,6 +37,7 @@ sealed class MeshPacket {
         override val ttl: Int,
         override val hopCount: Int,
         val signalType: TacticalSignalType,
+        val targetRiderId: String = "",
         val timestampMs: Long
     ) : MeshPacket() {
         override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
@@ -46,6 +49,7 @@ sealed class MeshPacket {
         override val callsign: String,
         override val ttl: Int,
         override val hopCount: Int,
+        val sessionId: Long,
         val pcmAudio: ByteArray
     ) : MeshPacket() {
         override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
@@ -54,6 +58,7 @@ sealed class MeshPacket {
             if (this === other) return true
             if (other !is Voice) return false
             return msgId == other.msgId &&
+                sessionId == other.sessionId &&
                 originId == other.originId &&
                 callsign == other.callsign &&
                 ttl == other.ttl &&
@@ -63,6 +68,7 @@ sealed class MeshPacket {
 
         override fun hashCode(): Int {
             var result = msgId.hashCode()
+            result = 31 * result + sessionId.hashCode()
             result = 31 * result + originId.hashCode()
             result = 31 * result + pcmAudio.contentHashCode()
             return result
@@ -80,18 +86,30 @@ sealed class MeshPacket {
     ) : MeshPacket() {
         override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
     }
+
+    data class Delete(
+        override val msgId: Long,
+        override val originId: String,
+        override val callsign: String,
+        override val ttl: Int,
+        override val hopCount: Int,
+        val targetId: String,
+        val kind: DeleteTargetKind
+    ) : MeshPacket() {
+        override fun withNextHop() = copy(ttl = ttl - 1, hopCount = hopCount + 1)
+    }
 }
 
 /**
- * Compact binary codec for multi-hop BLE / Wi-Fi Direct mesh packets.
- * Keeps headers minimal so voice, chat, and GPS pings stay fast over low-bandwidth links.
+ * Compact binary codec for multi-hop BLE / Wi-Fi Direct mesh packets (v2).
  */
 object PacketCodec {
-    private const val MAGIC: Byte = 0x53 // 'S'
+    private const val MAGIC: Byte = 0x54 // 'T' (v2 protocol)
     private const val TYPE_BEACON: Byte = 1
     private const val TYPE_SIGNAL: Byte = 2
     private const val TYPE_VOICE: Byte = 3
     private const val TYPE_CHAT: Byte = 4
+    private const val TYPE_DELETE: Byte = 5
     private const val MAX_STRING_BYTES = 64
     private const val MAX_CHAT_BYTES = 512
     private const val MAX_VOICE_BYTES = 16_384
@@ -99,14 +117,20 @@ object PacketCodec {
     fun encode(packet: MeshPacket): ByteArray {
         val originBytes = utf8Bounded(packet.originId, MAX_STRING_BYTES)
         val nameBytes = utf8Bounded(packet.callsign, MAX_STRING_BYTES)
-        val chatBytes = if (packet is MeshPacket.Chat) utf8Bounded(packet.text, MAX_CHAT_BYTES) else ByteArray(0)
+        val extraBytes = when (packet) {
+            is MeshPacket.Chat -> utf8Bounded(packet.text, MAX_CHAT_BYTES)
+            is MeshPacket.Signal -> utf8Bounded(packet.targetRiderId, MAX_STRING_BYTES)
+            is MeshPacket.Delete -> utf8Bounded(packet.targetId, MAX_STRING_BYTES)
+            else -> ByteArray(0)
+        }
 
         val headerSize = 1 + 1 + 1 + 1 + 8 + 2 + originBytes.size + 2 + nameBytes.size
         val bodySize = when (packet) {
-            is MeshPacket.Beacon -> 8 + 8 + 4 + 4 + 8
-            is MeshPacket.Signal -> 1 + 8
-            is MeshPacket.Voice -> 4 + packet.pcmAudio.size
-            is MeshPacket.Chat -> 8 + 2 + chatBytes.size
+            is MeshPacket.Beacon -> 8 + 8 + 4 + 4 + 1 + 8
+            is MeshPacket.Signal -> 1 + 8 + 2 + extraBytes.size
+            is MeshPacket.Voice -> 8 + 4 + packet.pcmAudio.size
+            is MeshPacket.Chat -> 8 + 2 + extraBytes.size
+            is MeshPacket.Delete -> 1 + 2 + extraBytes.size
         }
 
         val buffer = ByteBuffer.allocate(headerSize + bodySize)
@@ -117,6 +141,7 @@ object PacketCodec {
                 is MeshPacket.Signal -> TYPE_SIGNAL
                 is MeshPacket.Voice -> TYPE_VOICE
                 is MeshPacket.Chat -> TYPE_CHAT
+                is MeshPacket.Delete -> TYPE_DELETE
             }
         )
         buffer.put(packet.ttl.coerceIn(0, 127).toByte())
@@ -133,20 +158,29 @@ object PacketCodec {
                 buffer.putDouble(packet.longitude)
                 buffer.putFloat(packet.speedKmh)
                 buffer.putInt(packet.batteryPct)
+                buffer.put(if (packet.allowBuzz) 1.toByte() else 0.toByte())
                 buffer.putLong(packet.timestampMs)
             }
             is MeshPacket.Signal -> {
                 buffer.put(packet.signalType.ordinal.toByte())
                 buffer.putLong(packet.timestampMs)
+                buffer.putShort(extraBytes.size.toShort())
+                buffer.put(extraBytes)
             }
             is MeshPacket.Voice -> {
+                buffer.putLong(packet.sessionId)
                 buffer.putInt(packet.pcmAudio.size)
                 buffer.put(packet.pcmAudio)
             }
             is MeshPacket.Chat -> {
                 buffer.putLong(packet.timestampMs)
-                buffer.putShort(chatBytes.size.toShort())
-                buffer.put(chatBytes)
+                buffer.putShort(extraBytes.size.toShort())
+                buffer.put(extraBytes)
+            }
+            is MeshPacket.Delete -> {
+                buffer.put(packet.kind.ordinal.toByte())
+                buffer.putShort(extraBytes.size.toShort())
+                buffer.put(extraBytes)
             }
         }
         return buffer.array()
@@ -177,7 +211,7 @@ object PacketCodec {
 
             when (type) {
                 TYPE_BEACON -> {
-                    if (buffer.remaining() < 32) return null
+                    if (buffer.remaining() < 33) return null
                     MeshPacket.Beacon(
                         msgId = msgId,
                         originId = originId,
@@ -188,13 +222,19 @@ object PacketCodec {
                         longitude = buffer.getDouble(),
                         speedKmh = buffer.getFloat(),
                         batteryPct = buffer.getInt(),
+                        allowBuzz = buffer.get() == 1.toByte(),
                         timestampMs = buffer.getLong()
                     )
                 }
                 TYPE_SIGNAL -> {
-                    if (buffer.remaining() < 9) return null
+                    if (buffer.remaining() < 11) return null
                     val ordinal = buffer.get().toInt()
                     val signalType = TacticalSignalType.entries.getOrNull(ordinal) ?: return null
+                    val timestampMs = buffer.getLong()
+                    val targetLen = buffer.getShort().toInt()
+                    if (targetLen < 0 || targetLen > MAX_STRING_BYTES || buffer.remaining() < targetLen) return null
+                    val targetBytes = ByteArray(targetLen)
+                    buffer.get(targetBytes)
                     MeshPacket.Signal(
                         msgId = msgId,
                         originId = originId,
@@ -202,11 +242,13 @@ object PacketCodec {
                         ttl = ttl,
                         hopCount = hopCount,
                         signalType = signalType,
-                        timestampMs = buffer.getLong()
+                        targetRiderId = String(targetBytes, StandardCharsets.UTF_8),
+                        timestampMs = timestampMs
                     )
                 }
                 TYPE_VOICE -> {
-                    if (buffer.remaining() < 4) return null
+                    if (buffer.remaining() < 12) return null
+                    val sessionId = buffer.getLong()
                     val pcmLen = buffer.getInt()
                     if (pcmLen <= 0 || pcmLen > MAX_VOICE_BYTES || buffer.remaining() < pcmLen) return null
                     val pcm = ByteArray(pcmLen)
@@ -217,6 +259,7 @@ object PacketCodec {
                         callsign = callsign,
                         ttl = ttl,
                         hopCount = hopCount,
+                        sessionId = sessionId,
                         pcmAudio = pcm
                     )
                 }
@@ -237,6 +280,24 @@ object PacketCodec {
                         timestampMs = timestampMs
                     )
                 }
+                TYPE_DELETE -> {
+                    if (buffer.remaining() < 3) return null
+                    val kindOrdinal = buffer.get().toInt()
+                    val kind = DeleteTargetKind.entries.getOrNull(kindOrdinal) ?: return null
+                    val targetLen = buffer.getShort().toInt()
+                    if (targetLen < 0 || targetLen > MAX_STRING_BYTES || buffer.remaining() < targetLen) return null
+                    val targetBytes = ByteArray(targetLen)
+                    buffer.get(targetBytes)
+                    MeshPacket.Delete(
+                        msgId = msgId,
+                        originId = originId,
+                        callsign = callsign,
+                        ttl = ttl,
+                        hopCount = hopCount,
+                        targetId = String(targetBytes, StandardCharsets.UTF_8),
+                        kind = kind
+                    )
+                }
                 else -> null
             }
         } catch (_: Exception) {
@@ -244,14 +305,10 @@ object PacketCodec {
         }
     }
 
-    /**
-     * Safely truncates UTF-8 string bytes without splitting a multi-byte character.
-     */
     private fun utf8Bounded(value: String, maxBytes: Int): ByteArray {
         val raw = value.toByteArray(StandardCharsets.UTF_8)
         if (raw.size <= maxBytes) return raw
         var count = maxBytes
-        // Avoid cutting in the middle of a UTF-8 continuation byte (10xxxxxx)
         while (count > 0 && (raw[count].toInt() and 0xC0) == 0x80) {
             count--
         }

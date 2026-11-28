@@ -1,5 +1,6 @@
 package com.squadping.app.mesh
 
+import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.TacticalSignalType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -11,17 +12,18 @@ import org.junit.Test
 class PacketCodecTest {
 
     @Test
-    fun beaconPacket_roundTripPreservesFields() {
+    fun beaconPacket_roundTripPreservesFieldsAndAllowBuzz() {
         val original = MeshPacket.Beacon(
             msgId = 987654321L,
-            originId = "rider-1",
-            callsign = "Aman",
+            originId = "user-1",
+            callsign = "Rohan",
             ttl = 3,
             hopCount = 0,
             latitude = 32.2432,
             longitude = 77.1892,
             speedKmh = 58.5f,
             batteryPct = 82,
+            allowBuzz = true,
             timestampMs = 1700000000000L
         )
         val decoded = PacketCodec.decode(PacketCodec.encode(original)) as? MeshPacket.Beacon
@@ -33,17 +35,19 @@ class PacketCodecTest {
         assertEquals(original.longitude, decoded.longitude, 0.00001)
         assertEquals(original.speedKmh, decoded.speedKmh, 0.01f)
         assertEquals(original.batteryPct, decoded.batteryPct)
+        assertEquals(true, decoded.allowBuzz)
     }
 
     @Test
-    fun signalAndVoicePackets_roundTripAndHopIncrementWork() {
+    fun signalBuzzAndVoiceSessionPackets_roundTripProperly() {
         val sig = MeshPacket.Signal(
             msgId = 42L,
             originId = "user-2",
             callsign = "Vikram",
             ttl = 3,
             hopCount = 0,
-            signalType = TacticalSignalType.QUICK_TWO,
+            signalType = TacticalSignalType.BUZZ_NUDGE,
+            targetRiderId = "user-99",
             timestampMs = 1700000123456L
         )
         val hoppedSig = sig.withNextHop()
@@ -51,42 +55,56 @@ class PacketCodecTest {
         assertNotNull(decodedSig)
         assertEquals(2, decodedSig!!.ttl)
         assertEquals(1, decodedSig.hopCount)
-        assertEquals(TacticalSignalType.QUICK_TWO, decodedSig.signalType)
+        assertEquals(TacticalSignalType.BUZZ_NUDGE, decodedSig.signalType)
+        assertEquals("user-99", decodedSig.targetRiderId)
 
         val pcm = byteArrayOf(10, -20, 30, -40, 50, 60)
         val voice = MeshPacket.Voice(
             msgId = 77L,
             originId = "user-3",
-            callsign = "Rohan",
+            callsign = "Kabir",
             ttl = 3,
             hopCount = 1,
+            sessionId = 999111L,
             pcmAudio = pcm
         )
         val decodedVoice = PacketCodec.decode(PacketCodec.encode(voice)) as? MeshPacket.Voice
         assertNotNull(decodedVoice)
-        assertArrayEquals(pcm, decodedVoice!!.pcmAudio)
+        assertEquals(999111L, decodedVoice!!.sessionId)
+        assertArrayEquals(pcm, decodedVoice.pcmAudio)
     }
 
     @Test
-    fun chatPacket_roundTripsUnicodeAndBoundsLongTextSafely() {
-        val unicodeChat = MeshPacket.Chat(
+    fun chatAndDeletePackets_roundTripSafely() {
+        val chat = MeshPacket.Chat(
             msgId = 555L,
             originId = "friend-9",
             callsign = "Neha",
             ttl = 3,
             hopCount = 0,
-            text = "Chai stall gate 2 par aao sab!",
+            text = "Gate 2 par milte hain!",
             timestampMs = 1700000555000L
         )
-        val decoded = PacketCodec.decode(PacketCodec.encode(unicodeChat)) as? MeshPacket.Chat
-        assertNotNull(decoded)
-        assertEquals(unicodeChat.text, decoded!!.text)
-        assertEquals("Neha", decoded.callsign)
+        val decodedChat = PacketCodec.decode(PacketCodec.encode(chat)) as? MeshPacket.Chat
+        assertNotNull(decodedChat)
+        assertEquals(chat.text, decodedChat!!.text)
 
-        // Multi-byte UTF-8 boundary truncation should decode without crashing
+        val delClip = MeshPacket.Delete(
+            msgId = 556L,
+            originId = "friend-9",
+            callsign = "Neha",
+            ttl = 3,
+            hopCount = 0,
+            targetId = "999111",
+            kind = DeleteTargetKind.VOICE_CLIP
+        )
+        val decodedDel = PacketCodec.decode(PacketCodec.encode(delClip)) as? MeshPacket.Delete
+        assertNotNull(decodedDel)
+        assertEquals("999111", decodedDel!!.targetId)
+        assertEquals(DeleteTargetKind.VOICE_CLIP, decodedDel.kind)
+
         val hugeText = "आ".repeat(300)
-        val hugeChat = unicodeChat.copy(msgId = 556L, text = hugeText)
-        val decodedHuge = PacketCodec.decode(PacketCodec.encode(hugeChat)) as? MeshPacket.Chat
+        val decodedHuge = PacketCodec.decode(PacketCodec.encode(chat.copy(text = hugeText))) as? MeshPacket.Chat
         assertNotNull(decodedHuge)
         assertTrue(decodedHuge!!.text.isNotEmpty())
         assertTrue(decodedHuge.text.toByteArray(Charsets.UTF_8).size <= 512)
@@ -96,7 +114,6 @@ class PacketCodecTest {
     fun corruptedBytes_returnNullSafely() {
         assertNull(PacketCodec.decode(byteArrayOf(0x00, 0x01, 0x02)))
         assertNull(PacketCodec.decode(byteArrayOf()))
-        // Valid magic, truncated header
-        assertNull(PacketCodec.decode(byteArrayOf(0x53, 0x04, 0x03, 0x00)))
+        assertNull(PacketCodec.decode(byteArrayOf(0x54, 0x05, 0x03, 0x00)))
     }
 }

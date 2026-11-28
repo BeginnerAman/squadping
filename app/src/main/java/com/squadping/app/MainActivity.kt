@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.service.SquadRuntime
 import com.squadping.app.ui.JoinSquadScreen
 import com.squadping.app.ui.SquadCockpitScreen
@@ -28,11 +30,13 @@ import java.util.UUID
 class MainActivity : ComponentActivity() {
 
     private var hasAllPermissions by mutableStateOf(false)
+    private var preflightHardwareWarning by mutableStateOf<String?>(null)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasAllPermissions = checkRequiredPermissions()
+        preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,10 +50,11 @@ class MainActivity : ComponentActivity() {
         val riderId = prefs.getString("rider_id", null) ?: UUID.randomUUID().toString().take(8).also {
             prefs.edit().putString("rider_id", it).apply()
         }
-        val savedName = prefs.getString("callsign", "Aman") ?: "Aman"
-        val savedCode = prefs.getString("squad_code", "SQUAD-01") ?: "SQUAD-01"
+        val savedName = prefs.getString("callsign", "") ?: ""
+        val savedCode = prefs.getString("squad_code", "") ?: ""
 
         hasAllPermissions = checkRequiredPermissions()
+        preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
 
         setContent {
             SquadPingTheme {
@@ -70,7 +75,9 @@ class MainActivity : ComponentActivity() {
                         initialCallsign = savedName,
                         initialSquadCode = savedCode,
                         hasAllPermissions = hasAllPermissions,
+                        hardwareWarning = preflightHardwareWarning,
                         onRequestPermissions = { requestMissingPermissions() },
+                        onOpenSettings = { openConnectivitySettings() },
                         onShareSquadCode = { code -> shareSquadInvite(code) },
                         onJoinSquad = { config ->
                             prefs.edit()
@@ -87,6 +94,11 @@ class MainActivity : ComponentActivity() {
                         keepScreenOn = keepScreenOn,
                         onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
                         onToggleRadioFx = { manager.toggleRadioFx() },
+                        onToggleAllowBuzz = { manager.toggleAllowIncomingBuzz() },
+                        onRescan = { SquadRuntime.rescan(this) },
+                        onOpenSettings = { openConnectivitySettings() },
+                        onSelectTrackedMember = { id -> manager.selectTrackedMember(id) },
+                        onBuzzMember = { id -> manager.sendBuzzToMember(id) },
                         onPttPress = { manager.startVoiceTransmission(lockMode = false) },
                         onPttRelease = { manager.stopVoiceTransmission(playBeep = true) },
                         onToggleHandsFreeMic = {
@@ -98,7 +110,14 @@ class MainActivity : ComponentActivity() {
                         },
                         onSendSignal = { sig -> SquadRuntime.sendSignal(this, sig) },
                         onSendChat = { text -> SquadRuntime.sendChat(this, text) },
+                        onChatTabChanged = { visible -> manager.setChatTabVisible(visible) },
                         onReplayClip = { clip -> manager.replayVoiceClip(clip) },
+                        onDeleteItem = { id, kind, forEveryone ->
+                            when (kind) {
+                                DeleteTargetKind.CHAT -> manager.deleteChatMessage(id, forEveryone)
+                                DeleteTargetKind.VOICE_CLIP -> manager.deleteVoiceClip(id, forEveryone)
+                            }
+                        },
                         onClearAlert = { manager.clearAlert() },
                         onLeaveSquad = { SquadRuntime.stopSquad(this) }
                     )
@@ -110,6 +129,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasAllPermissions = checkRequiredPermissions()
+        preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
+    }
+
+    private fun openConnectivitySettings() {
+        val intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
     }
 
     private fun shareSquadInvite(code: String) {
@@ -117,7 +142,7 @@ class MainActivity : ComponentActivity() {
             type = "text/plain"
             putExtra(
                 Intent.EXTRA_TEXT,
-                "Join my SquadPing offline channel! Open SquadPing, turn on Bluetooth + Wi-Fi + GPS, and enter code: $code"
+                "Join my SquadPing offline channel. Turn on Bluetooth, Wi-Fi and Location, then enter code: $code"
             )
         }
         startActivity(Intent.createChooser(shareIntent, "Invite to Squad"))

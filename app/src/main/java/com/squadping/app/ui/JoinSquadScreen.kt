@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,7 +69,9 @@ fun JoinSquadScreen(
     initialCallsign: String,
     initialSquadCode: String,
     hasAllPermissions: Boolean,
+    hardwareWarning: String?,
     onRequestPermissions: () -> Unit,
+    onOpenSettings: () -> Unit,
     onShareSquadCode: (String) -> Unit,
     onJoinSquad: (SquadConfig) -> Unit,
     riderId: String
@@ -77,15 +82,16 @@ fun JoinSquadScreen(
     var maxGapMeters by rememberSaveable { mutableFloatStateOf(selectedMode.defaultMaxGapMeters.toFloat()) }
     var radioFxEnabled by rememberSaveable { mutableStateOf(true) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = SquadColors.RadarGreen,
+        focusedBorderColor = SquadColors.PrimaryAccent,
         unfocusedBorderColor = SquadColors.Border,
-        focusedLabelColor = SquadColors.RadarGreen,
+        focusedLabelColor = SquadColors.AccentSoft,
         unfocusedLabelColor = SquadColors.TextMuted,
         focusedTextColor = SquadColors.TextPrimary,
         unfocusedTextColor = SquadColors.TextPrimary,
-        cursorColor = SquadColors.RadarGreen
+        cursorColor = SquadColors.PrimaryAccent
     )
 
     Column(
@@ -95,17 +101,17 @@ fun JoinSquadScreen(
             .systemBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Brand Header
+        // Refined Brand Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(top = 4.dp)
         ) {
             Surface(
-                color = SquadColors.RadarGreen.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, SquadColors.RadarGreen.copy(alpha = 0.4f)),
+                color = SquadColors.PrimaryAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, SquadColors.PrimaryAccent.copy(alpha = 0.35f)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.size(46.dp)
             ) {
@@ -113,8 +119,8 @@ fun JoinSquadScreen(
                     Icon(
                         imageVector = Icons.Rounded.TrackChanges,
                         contentDescription = "SquadPing Logo",
-                        tint = SquadColors.RadarGreen,
-                        modifier = Modifier.size(26.dp)
+                        tint = SquadColors.AccentSoft,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
@@ -128,7 +134,7 @@ fun JoinSquadScreen(
                     maxLines = 1
                 )
                 Text(
-                    text = "Offline Walkie-Talkie, Chat & Live Radar",
+                    text = "Offline Walkie-Talkie, Chat & Precision Radar",
                     color = SquadColors.TextMuted,
                     fontSize = 12.sp,
                     maxLines = 1,
@@ -137,7 +143,7 @@ fun JoinSquadScreen(
             }
         }
 
-        // Identity & Squad Code Card
+        // Identity & Channel Card
         Card(
             colors = CardDefaults.cardColors(containerColor = SquadColors.Surface),
             border = BorderStroke(1.dp, SquadColors.Border),
@@ -150,9 +156,12 @@ fun JoinSquadScreen(
             ) {
                 OutlinedTextField(
                     value = callsign,
-                    onValueChange = { callsign = it.take(16) },
-                    label = { Text("Your Nickname") },
-                    placeholder = { Text("e.g. Aman") },
+                    onValueChange = {
+                        callsign = it.take(16)
+                        validationError = null
+                    },
+                    label = { Text("Your Name") },
+                    placeholder = { Text("Enter your nickname") },
                     singleLine = true,
                     colors = fieldColors,
                     shape = RoundedCornerShape(12.dp),
@@ -161,9 +170,12 @@ fun JoinSquadScreen(
 
                 OutlinedTextField(
                     value = squadCode,
-                    onValueChange = { squadCode = it.uppercase().take(16) },
+                    onValueChange = {
+                        squadCode = it.uppercase().take(16)
+                        validationError = null
+                    },
                     label = { Text("Squad Channel Code") },
-                    placeholder = { Text("e.g. SQUAD-01") },
+                    placeholder = { Text("e.g. TRIP-42 or tap shuffle") },
                     singleLine = true,
                     colors = fieldColors,
                     shape = RoundedCornerShape(12.dp),
@@ -171,53 +183,66 @@ fun JoinSquadScreen(
                         Row {
                             IconButton(
                                 onClick = {
-                                    val tags = listOf("ALPHA", "SQUAD", "CAMP", "SPARK", "NIGHT")
-                                    val code = "${tags.random()}-${Random.nextInt(10, 99)}"
-                                    squadCode = code
+                                    val tags = listOf("CAMP", "SQUAD", "METRO", "PULSE", "CREW")
+                                    squadCode = "${tags.random()}-${Random.nextInt(10, 99)}"
+                                    validationError = null
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Generate random code",
-                                    tint = SquadColors.RadarCyan
+                                    tint = SquadColors.AccentSoft
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    onShareSquadCode(squadCode.trim().ifEmpty { "SQUAD-01" })
+                                    val codeToShare = squadCode.trim().ifEmpty {
+                                        val generated = "CREW-${Random.nextInt(10, 99)}"
+                                        squadCode = generated
+                                        generated
+                                    }
+                                    onShareSquadCode(codeToShare)
                                 }
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Share,
                                     contentDescription = "Share code",
-                                    tint = SquadColors.RadarGreen
+                                    tint = SquadColors.TextPrimary
                                 )
                             }
                         }
                     },
                     supportingText = {
                         Text(
-                            text = "Everyone entering the same code connects automatically offline",
+                            text = "Friends enter the same code to connect automatically offline",
                             color = SquadColors.TextMuted,
                             fontSize = 11.sp
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError!!,
+                        color = SquadColors.AlertCrimson,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
-        // 2x2 Universal Mode Grid (Zero wrapping across screen sizes)
+        // 2x2 Universal Mode Grid (Flexible height - zero subtitle clipping!)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "Choose Activity Mode",
+                text = "Activity Mode",
                 color = SquadColors.TextMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(start = 2.dp)
             )
-            val rows = SquadMode.entries.chunked(2)
-            rows.forEach { pair ->
+            SquadMode.entries.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -260,7 +285,7 @@ fun JoinSquadScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Advanced Settings",
+                            text = "Preferences",
                             color = SquadColors.TextPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium
@@ -290,9 +315,9 @@ fun JoinSquadScreen(
                             )
                             Text(
                                 text = "${maxGapMeters.roundToInt()} m",
-                                color = SquadColors.RadarCyan,
+                                color = SquadColors.AccentSoft,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                         Slider(
@@ -301,8 +326,8 @@ fun JoinSquadScreen(
                             valueRange = 150f..1000f,
                             steps = 16,
                             colors = SliderDefaults.colors(
-                                thumbColor = SquadColors.RadarGreen,
-                                activeTrackColor = SquadColors.RadarGreen
+                                thumbColor = SquadColors.Platinum,
+                                activeTrackColor = SquadColors.PrimaryAccent
                             )
                         )
 
@@ -319,7 +344,7 @@ fun JoinSquadScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                                 Text(
-                                    text = "Classic radio static & roger beep",
+                                    text = "Subtle radio squelch & roger beep",
                                     color = SquadColors.TextMuted,
                                     fontSize = 11.sp
                                 )
@@ -329,7 +354,7 @@ fun JoinSquadScreen(
                                 onCheckedChange = { radioFxEnabled = it },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = SquadColors.Background,
-                                    checkedTrackColor = SquadColors.RadarGreen
+                                    checkedTrackColor = SquadColors.PrimaryAccent
                                 )
                             )
                         }
@@ -338,10 +363,10 @@ fun JoinSquadScreen(
             }
         }
 
-        // Permissions Banner
+        // Permissions or Hardware Toggle Banner
         if (!hasAllPermissions) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = SquadColors.WarningAmber.copy(alpha = 0.1f)),
+                colors = CardDefaults.cardColors(containerColor = SquadColors.WarningAmber.copy(alpha = 0.10f)),
                 border = BorderStroke(1.dp, SquadColors.WarningAmber.copy(alpha = 0.45f)),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -382,47 +407,91 @@ fun JoinSquadScreen(
                     }
                 }
             }
+        } else if (hardwareWarning != null) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SquadColors.SurfaceElevated),
+                border = BorderStroke(1.dp, SquadColors.WarningAmber.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = SquadColors.WarningAmber,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = hardwareWarning,
+                        color = SquadColors.TextPrimary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenSettings,
+                        border = BorderStroke(1.dp, SquadColors.Border),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Settings", color = SquadColors.AccentSoft, fontSize = 11.5.sp, maxLines = 1)
+                    }
+                }
+            }
         }
 
-        // Primary CTA
+        // Primary Flagship Platinum CTA
         Button(
             onClick = {
                 if (!hasAllPermissions) {
                     onRequestPermissions()
-                } else {
-                    onJoinSquad(
-                        SquadConfig(
-                            riderId = riderId,
-                            callsign = callsign.trim().ifEmpty { "Friend" },
-                            squadCode = squadCode.trim().ifEmpty { "SQUAD-01" },
-                            mode = selectedMode,
-                            maxGapMeters = maxGapMeters.roundToInt(),
-                            radioFxEnabled = radioFxEnabled
+                    return@Button
+                }
+                val cleanName = callsign.trim()
+                val cleanCode = squadCode.trim()
+                when {
+                    cleanName.isEmpty() -> validationError = "Please enter your nickname first."
+                    cleanCode.isEmpty() -> validationError = "Enter a squad code or tap shuffle to generate one."
+                    else -> {
+                        validationError = null
+                        onJoinSquad(
+                            SquadConfig(
+                                riderId = riderId,
+                                callsign = cleanName,
+                                squadCode = cleanCode,
+                                mode = selectedMode,
+                                maxGapMeters = maxGapMeters.roundToInt(),
+                                radioFxEnabled = radioFxEnabled
+                            )
                         )
-                    )
+                    }
                 }
             },
             colors = ButtonDefaults.buttonColors(
-                containerColor = SquadColors.RadarGreen,
+                containerColor = SquadColors.Platinum,
                 contentColor = SquadColors.Background
             ),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(54.dp)
         ) {
             Text(
-                text = if (hasAllPermissions) "JOIN SQUAD" else "ALLOW PERMISSIONS & JOIN",
+                text = if (hasAllPermissions) "Join Offline Squad" else "Allow Permissions",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
         Text(
-            text = "Works without SIM or internet • Keep Bluetooth, Wi-Fi & Location ON",
+            text = "Zero cellular data • Keep Bluetooth, Wi-Fi & Location ON",
             color = SquadColors.TextMuted,
             fontSize = 11.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -437,22 +506,24 @@ private fun ModeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = if (selected) SquadColors.RadarGreen else SquadColors.TextMuted
+    val accent = if (selected) SquadColors.PrimaryAccent else SquadColors.TextMuted
     Surface(
         onClick = onClick,
-        color = if (selected) SquadColors.RadarGreen.copy(alpha = 0.12f) else SquadColors.Surface,
+        color = if (selected) SquadColors.PrimaryAccent.copy(alpha = 0.13f) else SquadColors.Surface,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) SquadColors.RadarGreen else SquadColors.Border
+            color = if (selected) SquadColors.PrimaryAccent else SquadColors.Border
         ),
         shape = RoundedCornerShape(14.dp),
-        modifier = modifier.height(78.dp)
+        modifier = modifier
+            .defaultMinSize(minHeight = 92.dp)
+            .wrapContentHeight()
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = SquadIcons.forMode(mode),
@@ -460,11 +531,11 @@ private fun ModeCard(
                 tint = accent,
                 modifier = Modifier.size(20.dp)
             )
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = mode.title,
-                    color = if (selected) SquadColors.TextPrimary else SquadColors.TextPrimary.copy(alpha = 0.85f),
-                    fontSize = 13.sp,
+                    color = SquadColors.TextPrimary,
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -472,8 +543,9 @@ private fun ModeCard(
                 Text(
                     text = mode.subtitle,
                     color = SquadColors.TextMuted,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }

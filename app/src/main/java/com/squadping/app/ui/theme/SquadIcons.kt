@@ -6,6 +6,7 @@ import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Handyman
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.ReportProblem
@@ -36,5 +37,6 @@ object SquadIcons {
         }
         TacticalSignalType.QUICK_FOUR -> Icons.Rounded.PanTool
         TacticalSignalType.SOS_EMERGENCY -> Icons.Rounded.ReportProblem
+        TacticalSignalType.BUZZ_NUDGE -> Icons.Rounded.NotificationsActive
     }
 }

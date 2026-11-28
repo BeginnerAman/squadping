@@ -55,6 +55,10 @@ object SquadRuntime {
     fun sendChat(context: Context, text: String) {
         getManager(context).sendChatMessage(text)
     }
+
+    fun rescan(context: Context) {
+        getManager(context).rescanNow()
+    }
 }
 
 class SquadForegroundService : Service() {

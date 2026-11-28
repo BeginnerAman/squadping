@@ -21,7 +21,8 @@ enum class TacticalSignalType(
     QUICK_TWO(true),
     QUICK_THREE(true),
     QUICK_FOUR(true),
-    SOS_EMERGENCY(true);
+    SOS_EMERGENCY(true),
+    BUZZ_NUDGE(false);
 
     fun labelFor(mode: SquadMode): String = when (this) {
         QUICK_ONE -> when (mode) {
@@ -49,12 +50,26 @@ enum class TacticalSignalType(
             SquadMode.RIDE_TREK -> "Wait Up"
         }
         SOS_EMERGENCY -> "Emergency SOS"
+        BUZZ_NUDGE -> "Looking for you"
     }
 
     fun alertMessageFor(mode: SquadMode): String = when (this) {
-        SOS_EMERGENCY -> "EMERGENCY SOS BEACON TRIGGERED"
-        else -> "${labelFor(mode)} signal sent"
+        SOS_EMERGENCY -> "EMERGENCY SOS TRIGGERED"
+        BUZZ_NUDGE -> "Friend is buzzing to locate you"
+        else -> "${labelFor(mode)} signal"
     }
+}
+
+enum class DeleteTargetKind {
+    CHAT,
+    VOICE_CLIP
+}
+
+enum class ProximityTier {
+    FAR,
+    APPROACHING,
+    CLOSE,
+    ARRIVED
 }
 
 data class SquadConfig(
@@ -75,12 +90,14 @@ data class SquadConfig(
             .replace(Regex("[^A-Z0-9_-]"), "")
             .ifEmpty { "OPEN" }
 
-    /**
-     * Deterministic high-contrast color index for Crowd Find-Friend screen beacon
-     * so all members of the same squad code flash the exact same color.
-     */
     val beaconColorIndex: Int
         get() = normalizedCode.hashCode().absoluteValue % 5
+
+    /**
+     * Compact 4-byte channel tag advertised over BLE for indoor proximity RSSI matching.
+     */
+    val bleChannelHash: Int
+        get() = normalizedCode.hashCode()
 }
 
 data class SquadMember(
@@ -94,6 +111,10 @@ data class SquadMember(
     val lastMovingMs: Long = System.currentTimeMillis(),
     val hops: Int = 1,
     val isDirectPeer: Boolean = false,
+    val isConnected: Boolean = true,
+    val allowBuzz: Boolean = false,
+    val bleRssiDbm: Int? = null,
+    val bleLastSeenMs: Long = 0L,
     val activeSignal: TacticalSignalType? = null,
     val activeSignalAtMs: Long = 0L
 )
@@ -118,6 +139,7 @@ data class SquadChatMessage(
 
 data class VoiceClipItem(
     val id: String,
+    val senderId: String,
     val senderName: String,
     val timestampMs: Long,
     val durationMs: Long,
@@ -127,11 +149,12 @@ data class VoiceClipItem(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is VoiceClipItem) return false
-        return id == other.id && senderName == other.senderName && pcmBytes.contentEquals(other.pcmBytes)
+        return id == other.id && senderId == other.senderId && pcmBytes.contentEquals(other.pcmBytes)
     }
 
     override fun hashCode(): Int {
         var result = id.hashCode()
+        result = 31 * result + senderId.hashCode()
         result = 31 * result + pcmBytes.contentHashCode()
         return result
     }
@@ -141,21 +164,26 @@ data class SquadUiState(
     val isActive: Boolean = false,
     val config: SquadConfig? = null,
     val statusText: String = "Offline",
+    val hardwareWarning: String? = null,
     val directPeerCount: Int = 0,
     val members: Map<String, SquadMember> = emptyMap(),
+    val trackedMemberId: String? = null,
     val selfLat: Double? = null,
     val selfLon: Double? = null,
     val selfSpeedKmh: Float = 0f,
     val selfHeadingDeg: Float = 0f,
     val selfBatteryPct: Int = 100,
     val hasGpsLock: Boolean = false,
+    val allowIncomingBuzz: Boolean = false,
     val isTransmittingVoice: Boolean = false,
     val isVoiceLocked: Boolean = false,
+    val micLevel: Float = 0f,
     val radioFxEnabled: Boolean = true,
     val activeSpeakerName: String? = null,
     val latestAlert: SquadAlert? = null,
     val chatMessages: List<SquadChatMessage> = emptyList(),
     val voiceClips: List<VoiceClipItem> = emptyList(),
+    val hasUnreadActivity: Boolean = false,
     val playingClipId: String? = null,
     val breadcrumbs: List<Pair<Double, Double>> = emptyList(),
     val packetsRelayed: Int = 0

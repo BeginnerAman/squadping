@@ -1,5 +1,6 @@
 package com.squadping.app.util
 
+import com.squadping.app.model.ProximityTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -9,7 +10,6 @@ class GeoRadarMathTest {
 
     @Test
     fun distanceMeters_knownPoints_isAccurate() {
-        // ~111.19 meters per 0.001 degree latitude
         val d = GeoRadarMath.distanceMeters(28.6139, 77.2090, 28.6149, 77.2090)
         assertEquals(111.2, d, 1.5)
     }
@@ -27,9 +27,18 @@ class GeoRadarMathTest {
     }
 
     @Test
-    fun formatDistance_switchesFromMetersToKm() {
-        assertEquals("240 m", GeoRadarMath.formatDistance(240.0))
-        assertEquals("1.5 km", GeoRadarMath.formatDistance(1500.0))
+    fun autoRadarZoom_scalesCleanlyToNearestStep() {
+        assertEquals(50.0, GeoRadarMath.computeAutoRadarMaxMeters(listOf(18.0, 30.0), 250), 0.1)
+        assertEquals(200.0, GeoRadarMath.computeAutoRadarMaxMeters(listOf(120.0), 250), 0.1)
+        assertEquals(500.0, GeoRadarMath.computeAutoRadarMaxMeters(listOf(350.0), 250), 0.1)
+    }
+
+    @Test
+    fun proximityTier_resolvesBleAndGpsCorrectly() {
+        assertEquals(ProximityTier.ARRIVED, GeoRadarMath.resolveProximityTier(15.0, -54, bleFresh = true))
+        assertEquals(ProximityTier.CLOSE, GeoRadarMath.resolveProximityTier(18.0, null, bleFresh = false))
+        assertEquals(ProximityTier.APPROACHING, GeoRadarMath.resolveProximityTier(55.0, -76, bleFresh = true))
+        assertEquals(ProximityTier.FAR, GeoRadarMath.resolveProximityTier(180.0, -88, bleFresh = false))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.squadping.app.util
 
+import com.squadping.app.model.ProximityTier
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.pow
@@ -7,11 +8,12 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Pure offline spherical geometry and safety calculations for the Squad Radar.
+ * Pure offline spherical geometry, smart radar auto-zoom, and BLE proximity helpers.
  * Requires zero map APIs or internet connectivity.
  */
 object GeoRadarMath {
     private const val EARTH_RADIUS_METERS = 6_371_000.0
+    private val RADAR_ZOOM_STEPS = listOf(50.0, 100.0, 200.0, 350.0, 500.0, 800.0, 1200.0, 2000.0)
 
     fun distanceMeters(
         lat1: Double,
@@ -65,6 +67,54 @@ object GeoRadarMath {
         } else {
             val km = meters / 1000.0
             "%.1f km".format(km)
+        }
+    }
+
+    /**
+     * Automatically picks a clean outer ring scale so nearby friends don't bunch up at the center.
+     */
+    fun computeAutoRadarMaxMeters(
+        memberDistances: List<Double>,
+        defaultGapMeters: Int
+    ): Double {
+        if (memberDistances.isEmpty()) {
+            return (defaultGapMeters * 1.2).coerceIn(100.0, 500.0)
+        }
+        val furthest = memberDistances.maxOrNull() ?: defaultGapMeters.toDouble()
+        val padded = furthest * 1.25
+        return RADAR_ZOOM_STEPS.firstOrNull { it >= padded } ?: (padded.coerceAtLeast(2000.0))
+    }
+
+    /**
+     * Estimates close-range distance in meters from Bluetooth LE RSSI signal strength.
+     * Useful indoors or in crowds where GPS precision degrades.
+     */
+    fun estimateBleDistanceMeters(rssiDbm: Int): Double {
+        val txPowerAt1m = -59.0
+        val pathLossExponent = 2.2
+        val ratio = (txPowerAt1m - rssiDbm) / (10.0 * pathLossExponent)
+        return 10.0.pow(ratio).coerceIn(0.5, 45.0)
+    }
+
+    /**
+     * Combines GPS distance and recent BLE RSSI (if fresh) to determine proximity state.
+     */
+    fun resolveProximityTier(
+        gpsDistanceMeters: Double?,
+        bleRssiDbm: Int?,
+        bleFresh: Boolean
+    ): ProximityTier {
+        if (bleFresh && bleRssiDbm != null) {
+            if (bleRssiDbm >= -58) return ProximityTier.ARRIVED
+            if (bleRssiDbm >= -69) return ProximityTier.CLOSE
+            if (bleRssiDbm >= -80) return ProximityTier.APPROACHING
+        }
+        val dist = gpsDistanceMeters ?: return ProximityTier.FAR
+        return when {
+            dist <= 8.0 -> ProximityTier.ARRIVED
+            dist <= 25.0 -> ProximityTier.CLOSE
+            dist <= 80.0 -> ProximityTier.APPROACHING
+            else -> ProximityTier.FAR
         }
     }
 

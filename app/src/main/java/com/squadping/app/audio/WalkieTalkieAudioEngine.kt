@@ -15,12 +15,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Low-bandwidth walkie-talkie audio capture, playback, clip replay, and synthesized radio FX.
- * Uses 8 kHz 16-bit mono PCM (16 KB/s) so voice packets relay smoothly across BLE/Wi-Fi Direct hops.
- * Automatically pauses AudioTrack when idle so the device audio DSP can enter low-power sleep.
+ * Low-bandwidth walkie-talkie audio capture, live mic RMS meter, clip replay,
+ * and synthesized precision finder & radio FX tones.
  */
 class WalkieTalkieAudioEngine {
     companion object {
@@ -40,6 +40,7 @@ class WalkieTalkieAudioEngine {
     @SuppressLint("MissingPermission")
     fun startRecording(
         scope: CoroutineScope,
+        onMicLevel: (Float) -> Unit,
         onVoiceChunk: (ByteArray) -> Unit
     ) {
         if (recordJob?.isActive == true) return
@@ -80,7 +81,9 @@ class WalkieTalkieAudioEngine {
                     offset += read
                 }
                 if (offset > 0) {
-                    onVoiceChunk(buffer.copyOf(offset))
+                    val chunk = buffer.copyOf(offset)
+                    onMicLevel(computeNormalizedRms(chunk))
+                    onVoiceChunk(chunk)
                 }
             }
         }
@@ -137,13 +140,12 @@ class WalkieTalkieAudioEngine {
     }
 
     fun playRadioKeyDown(scope: CoroutineScope? = null) {
-        // Short subtle squelch static + click for authentic walkie-talkie feel
         val sampleCount = (SAMPLE_RATE * 45) / 1000
         val pcm = ByteArray(sampleCount * 2)
         for (i in 0 until sampleCount) {
             val env = 1.0 - (i.toDouble() / sampleCount)
-            val noise = Random.nextInt(-3500, 3500)
-            val click = sin(2.0 * PI * i * 920.0 / SAMPLE_RATE) * 5000
+            val noise = Random.nextInt(-3000, 3000)
+            val click = sin(2.0 * PI * i * 900.0 / SAMPLE_RATE) * 4500
             val sample = ((noise + click) * env).toInt().coerceIn(-32000, 32000).toShort()
             pcm[i * 2] = (sample.toInt() and 0xFF).toByte()
             pcm[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
@@ -152,13 +154,13 @@ class WalkieTalkieAudioEngine {
     }
 
     fun playRogerBeep(withRadioSquelch: Boolean = true, scope: CoroutineScope? = null) {
-        playSynthTone(freqHz = 1180.0, durationMs = 65, scope = scope)
+        playSynthTone(freqHz = 1120.0, durationMs = 60, amplitude = 9500, scope = scope)
         if (withRadioSquelch) {
-            val sampleCount = (SAMPLE_RATE * 55) / 1000
+            val sampleCount = (SAMPLE_RATE * 50) / 1000
             val pcm = ByteArray(sampleCount * 2)
             for (i in 0 until sampleCount) {
                 val env = 1.0 - (i.toDouble() / sampleCount)
-                val sample = (Random.nextInt(-4000, 4000) * env).toInt().toShort()
+                val sample = (Random.nextInt(-3500, 3500) * env).toInt().toShort()
                 pcm[i * 2] = (sample.toInt() and 0xFF).toByte()
                 pcm[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
             }
@@ -166,13 +168,36 @@ class WalkieTalkieAudioEngine {
         }
     }
 
+    fun playProximityTick(scope: CoroutineScope? = null) {
+        playSynthTone(freqHz = 1480.0, durationMs = 28, amplitude = 5500, scope = scope)
+    }
+
+    fun playTargetArrivedChime(scope: CoroutineScope? = null) {
+        playSynthTone(freqHz = 880.0, durationMs = 90, amplitude = 9000, scope = scope)
+        playSynthTone(freqHz = 1320.0, durationMs = 150, amplitude = 10500, scope = scope)
+    }
+
     fun playAlertChime(urgent: Boolean, scope: CoroutineScope? = null) {
         if (urgent) {
-            playSynthTone(freqHz = 980.0, durationMs = 110, scope = scope)
-            playSynthTone(freqHz = 1320.0, durationMs = 140, scope = scope)
+            playSynthTone(freqHz = 960.0, durationMs = 105, amplitude = 10500, scope = scope)
+            playSynthTone(freqHz = 1280.0, durationMs = 135, amplitude = 10500, scope = scope)
         } else {
-            playSynthTone(freqHz = 760.0, durationMs = 100, scope = scope)
+            playSynthTone(freqHz = 740.0, durationMs = 95, amplitude = 8500, scope = scope)
         }
+    }
+
+    private fun computeNormalizedRms(pcm16: ByteArray): Float {
+        if (pcm16.size < 2) return 0f
+        var sumSq = 0.0
+        val count = pcm16.size / 2
+        for (i in 0 until count) {
+            val lo = pcm16[i * 2].toInt() and 0xFF
+            val hi = pcm16[i * 2 + 1].toInt() shl 8
+            val sample = (hi or lo).toShort().toDouble()
+            sumSq += sample * sample
+        }
+        val rms = sqrt(sumSq / count)
+        return (rms / 9000.0).toFloat().coerceIn(0f, 1f)
     }
 
     private fun scheduleIdlePause(scope: CoroutineScope) {
@@ -192,13 +217,18 @@ class WalkieTalkieAudioEngine {
         }
     }
 
-    private fun playSynthTone(freqHz: Double, durationMs: Int, scope: CoroutineScope?) {
+    private fun playSynthTone(
+        freqHz: Double,
+        durationMs: Int,
+        amplitude: Int,
+        scope: CoroutineScope?
+    ) {
         val sampleCount = (SAMPLE_RATE * durationMs) / 1000
         val pcm = ByteArray(sampleCount * 2)
         for (i in 0 until sampleCount) {
             val angle = 2.0 * PI * i * freqHz / SAMPLE_RATE
-            val envelope = if (i > sampleCount - 80) (sampleCount - i) / 80.0 else 1.0
-            val sample = (sin(angle) * 11000 * envelope).toInt().toShort()
+            val envelope = if (i > sampleCount - 60) (sampleCount - i) / 60.0 else 1.0
+            val sample = (sin(angle) * amplitude * envelope).toInt().toShort()
             pcm[i * 2] = (sample.toInt() and 0xFF).toByte()
             pcm[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
         }

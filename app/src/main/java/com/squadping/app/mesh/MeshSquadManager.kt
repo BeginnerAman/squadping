@@ -1,6 +1,7 @@
 package com.squadping.app.mesh
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -10,7 +11,12 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
@@ -26,10 +32,13 @@ import com.google.android.gms.nearby.connection.PayloadCallback
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import com.google.android.gms.nearby.connection.Strategy
 import com.squadping.app.audio.WalkieTalkieAudioEngine
+import com.squadping.app.model.DeleteTargetKind
+import com.squadping.app.model.ProximityTier
 import com.squadping.app.model.SquadAlert
 import com.squadping.app.model.SquadChatMessage
 import com.squadping.app.model.SquadConfig
 import com.squadping.app.model.SquadMember
+import com.squadping.app.model.SquadMode
 import com.squadping.app.model.SquadUiState
 import com.squadping.app.model.TacticalSignalType
 import com.squadping.app.model.VoiceClipItem
@@ -52,22 +61,33 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
- * Core zero-network Squad Mesh engine.
- * Combines Google Nearby Connections (BLE + Wi-Fi Direct P2P_CLUSTER),
- * multi-hop packet relay (TTL), offline GPS, compass heading, group text chat,
- * and low-bandwidth walkie-talkie streaming with voice clip replay.
+ * Core zero-network Squad Mesh engine (v2).
+ * Handles Nearby Connections P2P_CLUSTER with auto-retry & discovery watchdog,
+ * BLE RSSI proximity tracking, haptic target lock-on, opt-in safe buzz,
+ * offline group chat, voice streaming with live mic level, and delete-for-everyone.
  */
 class MeshSquadManager(private val appContext: Context) {
 
     companion object {
         private const val DEFAULT_TTL = 3
-        private const val MAX_SEEN_IDS = 600
+        private const val MAX_SEEN_IDS = 700
         private const val MAX_BREADCRUMBS = 200
         private const val MAX_CHAT_MESSAGES = 60
-        private const val MAX_VOICE_CLIPS = 6
-        private const val MAX_CLIP_BYTES = 192_000 // ~12 seconds @ 8kHz mono PCM
-        private const val MIN_CLIP_BYTES = 6_400   // ~0.4 seconds
+        private const val MAX_VOICE_CLIPS = 8
+        private const val MAX_CLIP_BYTES = 192_000
+        private const val MIN_CLIP_BYTES = 6_400
+        private const val PEER_STALE_MS = 24_000L
+        private const val RESCAN_WATCHDOG_MS = 20_000L
+        private const val BUZZ_COOLDOWN_MS = 8_000L
+        private const val MAX_CONNECT_RETRIES = 3
     }
+
+    private data class IncomingVoiceAccumulator(
+        val sessionId: Long,
+        val senderId: String,
+        val senderName: String,
+        val stream: ByteArrayOutputStream
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val connectionsClient: ConnectionsClient = Nearby.getConnectionsClient(appContext)
@@ -76,8 +96,11 @@ class MeshSquadManager(private val appContext: Context) {
     private val _uiState = MutableStateFlow(SquadUiState())
     val uiState: StateFlow<SquadUiState> = _uiState.asStateFlow()
 
-    private val connectedEndpoints = ConcurrentHashMap<String, String>()
+    private val connectedEndpoints = ConcurrentHashMap<String, String>() // endpointId -> riderId
     private val pendingEndpoints = ConcurrentHashMap.newKeySet<String>()
+    private val endpointNames = ConcurrentHashMap<String, String>()
+    private val retryCounts = ConcurrentHashMap<String, Int>()
+
     private val seenMsgIds: MutableSet<Long> = Collections.synchronizedSet(
         object : LinkedHashSet<Long>() {
             override fun add(element: Long): Boolean {
@@ -95,16 +118,33 @@ class MeshSquadManager(private val appContext: Context) {
 
     private val msgCounter = AtomicLong(System.currentTimeMillis() and 0xFFFFFL)
     private var beaconJob: Job? = null
+    private var watchdogJob: Job? = null
     private var speakerClearJob: Job? = null
     private var lastGapAlertAtMs: Long = 0L
+    private var lastBuzzSentAtMs: Long = 0L
+    private var lastProximityTickMs: Long = 0L
+    private var arrivedNotifiedForTargetId: String? = null
+    private var isChatTabVisible: Boolean = false
 
     private val voiceBufferLock = Any()
+    private var currentVoiceSessionId: Long = 0L
     private var outgoingVoiceBuffer = ByteArrayOutputStream()
-    private val incomingVoiceBuffers = ConcurrentHashMap<String, Pair<String, ByteArrayOutputStream>>()
+    private val incomingVoiceBuffers = ConcurrentHashMap<String, IncomingVoiceAccumulator>()
 
     private val locationManager = appContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val batteryManager = appContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    private val bluetoothManager = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+
+    private val bleTracker = BleProximityTracker(appContext) { riderHash, rssi ->
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val match = state.members.values.firstOrNull { it.riderId.hashCode() == riderHash } ?: return@update state
+            val updated = match.copy(bleRssiDbm = rssi, bleLastSeenMs = now)
+            state.copy(members = state.members + (match.riderId to updated))
+        }
+        evaluateTrackedProximityFeedback()
+    }
 
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
@@ -134,6 +174,7 @@ class MeshSquadManager(private val appContext: Context) {
                     breadcrumbs = updatedBreadcrumbs
                 )
             }
+            evaluateTrackedProximityFeedback()
         }
 
         @Deprecated("Deprecated in Android API 29")
@@ -168,6 +209,9 @@ class MeshSquadManager(private val appContext: Context) {
             if (packet.originId == selfId) return
             if (!seenMsgIds.add(packet.msgId)) return
 
+            if (connectedEndpoints[endpointId].isNullOrEmpty() && packet.hopCount == 0) {
+                connectedEndpoints[endpointId] = packet.originId
+            }
             handleIncomingPacket(packet, fromEndpointId = endpointId)
         }
 
@@ -177,33 +221,53 @@ class MeshSquadManager(private val appContext: Context) {
     private val connectionLifecycleCallback = object : ConnectionLifecycleCallback() {
         override fun onConnectionInitiated(endpointId: String, info: ConnectionInfo) {
             pendingEndpoints.add(endpointId)
+            val remoteRiderId = info.endpointName.substringBefore("|")
+            endpointNames[endpointId] = remoteRiderId
             connectionsClient.acceptConnection(endpointId, payloadCallback)
         }
 
         override fun onConnectionResult(endpointId: String, result: ConnectionResolution) {
             pendingEndpoints.remove(endpointId)
             if (result.status.statusCode == ConnectionsStatusCodes.STATUS_OK) {
-                connectedEndpoints[endpointId] = endpointId
-                _uiState.update {
-                    it.copy(
+                retryCounts.remove(endpointId)
+                val riderId = endpointNames[endpointId].orEmpty()
+                connectedEndpoints[endpointId] = riderId
+                _uiState.update { state ->
+                    val updatedMembers = if (riderId.isNotEmpty() && state.members.containsKey(riderId)) {
+                        val m = state.members[riderId]!!.copy(isConnected = true, isDirectPeer = true, lastSeenMs = System.currentTimeMillis())
+                        state.members + (riderId to m)
+                    } else {
+                        state.members
+                    }
+                    state.copy(
                         directPeerCount = connectedEndpoints.size,
-                        statusText = "Mesh Connected (${connectedEndpoints.size} direct)"
+                        members = updatedMembers,
+                        statusText = "Mesh Active (${connectedEndpoints.size} direct)"
                     )
                 }
                 sendBeaconNow()
+            } else {
+                scheduleConnectionRetry(endpointId)
             }
         }
 
         override fun onDisconnected(endpointId: String) {
             pendingEndpoints.remove(endpointId)
-            connectedEndpoints.remove(endpointId)
-            _uiState.update {
-                it.copy(
+            val riderId = connectedEndpoints.remove(endpointId) ?: endpointNames.remove(endpointId)
+            _uiState.update { state ->
+                val updatedMembers = if (!riderId.isNullOrEmpty() && state.members.containsKey(riderId)) {
+                    val m = state.members[riderId]!!.copy(isConnected = false, isDirectPeer = false)
+                    state.members + (riderId to m)
+                } else {
+                    state.members
+                }
+                state.copy(
                     directPeerCount = connectedEndpoints.size,
+                    members = updatedMembers,
                     statusText = if (connectedEndpoints.isEmpty()) {
-                        "Scanning nearby (${it.config?.normalizedCode ?: "SQUAD"})..."
+                        "Scanning (${state.config?.normalizedCode ?: "SQUAD"})..."
                     } else {
-                        "Mesh Connected (${connectedEndpoints.size} direct)"
+                        "Mesh Active (${connectedEndpoints.size} direct)"
                     }
                 )
             }
@@ -216,25 +280,28 @@ class MeshSquadManager(private val appContext: Context) {
             if (connectedEndpoints.containsKey(endpointId) || pendingEndpoints.contains(endpointId)) return
 
             val remoteId = info.endpointName.substringBefore("|")
+            endpointNames[endpointId] = remoteId
             val shouldInitiate = config.riderId < remoteId
-            val delayMs = if (shouldInitiate) 0L else 1800L
+            val delayMs = if (shouldInitiate) 0L else 1500L
 
             scope.launch {
                 if (delayMs > 0L) delay(delayMs)
-                if (!connectedEndpoints.containsKey(endpointId) && !pendingEndpoints.contains(endpointId) && _uiState.value.isActive) {
-                    pendingEndpoints.add(endpointId)
-                    connectionsClient.requestConnection(
-                        "${config.riderId}|${config.callsign}",
-                        endpointId,
-                        connectionLifecycleCallback
-                    ).addOnFailureListener {
-                        pendingEndpoints.remove(endpointId)
-                    }
-                }
+                attemptConnection(endpointId)
             }
         }
 
         override fun onEndpointLost(endpointId: String) {}
+    }
+
+    fun checkHardwareWarning(): String? {
+        val btOn = bluetoothManager?.adapter?.isEnabled ?: false
+        val locOn = LocationManagerCompat.isLocationEnabled(locationManager)
+        return when {
+            !btOn && !locOn -> "Turn ON Bluetooth & Location to scan nearby friends"
+            !btOn -> "Turn ON Bluetooth in quick settings"
+            !locOn -> "Turn ON Location in quick settings for radar & Nearby scan"
+            else -> null
+        }
     }
 
     fun startSquad(config: SquadConfig) {
@@ -245,22 +312,30 @@ class MeshSquadManager(private val appContext: Context) {
         seenMsgIds.clear()
         connectedEndpoints.clear()
         pendingEndpoints.clear()
+        endpointNames.clear()
+        retryCounts.clear()
+        arrivedNotifiedForTargetId = null
+
         synchronized(voiceBufferLock) {
             outgoingVoiceBuffer.reset()
             incomingVoiceBuffers.clear()
         }
 
+        val hwWarning = checkHardwareWarning()
         _uiState.value = SquadUiState(
             isActive = true,
             config = config,
             radioFxEnabled = config.radioFxEnabled,
-            statusText = "Starting offline mesh...",
+            hardwareWarning = hwWarning,
+            statusText = if (hwWarning != null) "Waiting for Bluetooth/Location" else "Scanning (${config.normalizedCode})...",
             selfBatteryPct = readBatteryPct()
         )
 
         startSensorsAndLocation()
         startNearbyMesh(config)
+        bleTracker.start(config.bleChannelHash, config.riderId.hashCode(), highPrecision = false)
         startBeaconLoop()
+        startWatchdogLoop()
     }
 
     fun stopSquad() {
@@ -268,6 +343,8 @@ class MeshSquadManager(private val appContext: Context) {
         audioEngine.stopReplay()
         beaconJob?.cancel()
         beaconJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
         speakerClearJob?.cancel()
 
         runCatching {
@@ -275,9 +352,12 @@ class MeshSquadManager(private val appContext: Context) {
             connectionsClient.stopDiscovery()
             connectionsClient.stopAllEndpoints()
         }
+        bleTracker.stop()
         stopSensorsAndLocation()
         connectedEndpoints.clear()
         pendingEndpoints.clear()
+        endpointNames.clear()
+        retryCounts.clear()
         synchronized(voiceBufferLock) {
             outgoingVoiceBuffer.reset()
             incomingVoiceBuffers.clear()
@@ -285,36 +365,136 @@ class MeshSquadManager(private val appContext: Context) {
         _uiState.value = SquadUiState(isActive = false, statusText = "Offline")
     }
 
+    fun rescanNow() {
+        val config = _uiState.value.config ?: return
+        val hwWarning = checkHardwareWarning()
+        _uiState.update {
+            it.copy(
+                hardwareWarning = hwWarning,
+                statusText = if (hwWarning != null) "Check Bluetooth / Location" else "Rescanning nearby..."
+            )
+        }
+        if (hwWarning != null) return
+
+        scope.launch {
+            runCatching {
+                connectionsClient.stopDiscovery()
+                connectionsClient.stopAdvertising()
+            }
+            delay(350L)
+            if (_uiState.value.isActive) {
+                startNearbyMesh(config)
+                bleTracker.start(
+                    config.bleChannelHash,
+                    config.riderId.hashCode(),
+                    highPrecision = _uiState.value.trackedMemberId != null
+                )
+            }
+        }
+    }
+
+    fun selectTrackedMember(riderId: String?) {
+        val nextId = if (_uiState.value.trackedMemberId == riderId) null else riderId
+        arrivedNotifiedForTargetId = null
+        _uiState.update { it.copy(trackedMemberId = nextId) }
+        bleTracker.updatePrecision(highPrecision = nextId != null)
+        if (nextId != null) {
+            evaluateTrackedProximityFeedback()
+        }
+    }
+
+    fun toggleAllowIncomingBuzz() {
+        _uiState.update { it.copy(allowIncomingBuzz = !it.allowIncomingBuzz) }
+        sendBeaconNow()
+    }
+
+    fun sendBuzzToMember(targetRiderId: String) {
+        val state = _uiState.value
+        val config = state.config ?: return
+        val target = state.members[targetRiderId] ?: return
+        if (!target.allowBuzz) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastBuzzSentAtMs < BUZZ_COOLDOWN_MS) {
+            _uiState.update {
+                it.copy(
+                    latestAlert = SquadAlert(
+                        id = "buzz_wait_$now",
+                        senderName = "System",
+                        message = "Wait a few seconds before buzzing ${target.callsign} again",
+                        isUrgent = false,
+                        timestampMs = now
+                    )
+                )
+            }
+            return
+        }
+        lastBuzzSentAtMs = now
+
+        val packet = MeshPacket.Signal(
+            msgId = nextMsgId(),
+            originId = config.riderId,
+            callsign = config.callsign,
+            ttl = DEFAULT_TTL,
+            hopCount = 0,
+            signalType = TacticalSignalType.BUZZ_NUDGE,
+            targetRiderId = targetRiderId,
+            timestampMs = now
+        )
+        seenMsgIds.add(packet.msgId)
+        broadcastToPeers(packet, excludeEndpointId = null)
+        _uiState.update {
+            it.copy(
+                latestAlert = SquadAlert(
+                    id = packet.msgId.toString(),
+                    senderName = "You",
+                    message = "Buzzed ${target.callsign}",
+                    isUrgent = false,
+                    timestampMs = now
+                )
+            )
+        }
+    }
+
     fun startVoiceTransmission(lockMode: Boolean = false) {
         val state = _uiState.value
         val config = state.config ?: return
         if (!state.isActive) return
 
+        val sessionId = nextMsgId()
         synchronized(voiceBufferLock) {
+            currentVoiceSessionId = sessionId
             outgoingVoiceBuffer = ByteArrayOutputStream()
         }
         if (state.radioFxEnabled) {
             scope.launch(Dispatchers.IO) { audioEngine.playRadioKeyDown(scope) }
         }
-        _uiState.update { it.copy(isTransmittingVoice = true, isVoiceLocked = lockMode) }
+        _uiState.update { it.copy(isTransmittingVoice = true, isVoiceLocked = lockMode, micLevel = 0.08f) }
 
-        audioEngine.startRecording(scope) { pcmChunk ->
-            synchronized(voiceBufferLock) {
-                if (outgoingVoiceBuffer.size() + pcmChunk.size <= MAX_CLIP_BYTES) {
-                    outgoingVoiceBuffer.write(pcmChunk)
+        audioEngine.startRecording(
+            scope = scope,
+            onMicLevel = { level ->
+                _uiState.update { if (it.isTransmittingVoice) it.copy(micLevel = level) else it }
+            },
+            onVoiceChunk = { pcmChunk ->
+                synchronized(voiceBufferLock) {
+                    if (outgoingVoiceBuffer.size() + pcmChunk.size <= MAX_CLIP_BYTES) {
+                        outgoingVoiceBuffer.write(pcmChunk)
+                    }
                 }
+                val packet = MeshPacket.Voice(
+                    msgId = nextMsgId(),
+                    originId = config.riderId,
+                    callsign = config.callsign,
+                    ttl = DEFAULT_TTL,
+                    hopCount = 0,
+                    sessionId = sessionId,
+                    pcmAudio = pcmChunk
+                )
+                seenMsgIds.add(packet.msgId)
+                broadcastToPeers(packet, excludeEndpointId = null)
             }
-            val packet = MeshPacket.Voice(
-                msgId = nextMsgId(),
-                originId = config.riderId,
-                callsign = config.callsign,
-                ttl = DEFAULT_TTL,
-                hopCount = 0,
-                pcmAudio = pcmChunk
-            )
-            seenMsgIds.add(packet.msgId)
-            broadcastToPeers(packet, excludeEndpointId = null)
-        }
+        )
     }
 
     fun stopVoiceTransmission(playBeep: Boolean = true) {
@@ -322,14 +502,19 @@ class MeshSquadManager(private val appContext: Context) {
         if (!state.isTransmittingVoice) return
         audioEngine.stopRecording()
 
+        var finishedSessionId = 0L
         val recordedBytes = synchronized(voiceBufferLock) {
+            finishedSessionId = currentVoiceSessionId
             val bytes = outgoingVoiceBuffer.toByteArray()
             outgoingVoiceBuffer.reset()
             bytes
         }
-        if (recordedBytes.size >= MIN_CLIP_BYTES) {
+        val config = state.config
+        if (recordedBytes.size >= MIN_CLIP_BYTES && config != null) {
             saveVoiceClip(
-                senderName = state.config?.callsign ?: "You",
+                clipId = finishedSessionId.toString(),
+                senderId = config.riderId,
+                senderName = config.callsign,
                 isMine = true,
                 pcmBytes = recordedBytes
             )
@@ -339,7 +524,7 @@ class MeshSquadManager(private val appContext: Context) {
                 audioEngine.playRogerBeep(withRadioSquelch = state.radioFxEnabled, scope = scope)
             }
         }
-        _uiState.update { it.copy(isTransmittingVoice = false, isVoiceLocked = false) }
+        _uiState.update { it.copy(isTransmittingVoice = false, isVoiceLocked = false, micLevel = 0f) }
     }
 
     fun toggleRadioFx() {
@@ -357,6 +542,55 @@ class MeshSquadManager(private val appContext: Context) {
             _uiState.update { state ->
                 if (state.playingClipId == clip.id) state.copy(playingClipId = null) else state
             }
+        }
+    }
+
+    fun deleteChatMessage(messageId: String, forEveryone: Boolean) {
+        val config = _uiState.value.config
+        val target = _uiState.value.chatMessages.firstOrNull { it.id == messageId } ?: return
+        _uiState.update { state ->
+            state.copy(chatMessages = state.chatMessages.filterNot { it.id == messageId })
+        }
+        if (forEveryone && target.isMine && config != null) {
+            broadcastDelete(config, targetId = messageId, kind = DeleteTargetKind.CHAT)
+        }
+    }
+
+    fun deleteVoiceClip(clipId: String, forEveryone: Boolean) {
+        val config = _uiState.value.config
+        val target = _uiState.value.voiceClips.firstOrNull { it.id == clipId } ?: return
+        if (_uiState.value.playingClipId == clipId) {
+            audioEngine.stopReplay()
+        }
+        _uiState.update { state ->
+            state.copy(
+                voiceClips = state.voiceClips.filterNot { it.id == clipId },
+                playingClipId = if (state.playingClipId == clipId) null else state.playingClipId
+            )
+        }
+        if (forEveryone && target.isMine && config != null) {
+            broadcastDelete(config, targetId = clipId, kind = DeleteTargetKind.VOICE_CLIP)
+        }
+    }
+
+    private fun broadcastDelete(config: SquadConfig, targetId: String, kind: DeleteTargetKind) {
+        val packet = MeshPacket.Delete(
+            msgId = nextMsgId(),
+            originId = config.riderId,
+            callsign = config.callsign,
+            ttl = DEFAULT_TTL,
+            hopCount = 0,
+            targetId = targetId,
+            kind = kind
+        )
+        seenMsgIds.add(packet.msgId)
+        broadcastToPeers(packet, excludeEndpointId = null)
+    }
+
+    fun setChatTabVisible(visible: Boolean) {
+        isChatTabVisible = visible
+        if (visible) {
+            _uiState.update { it.copy(hasUnreadActivity = false) }
         }
     }
 
@@ -428,6 +662,34 @@ class MeshSquadManager(private val appContext: Context) {
         _uiState.update { it.copy(latestAlert = null) }
     }
 
+    private fun attemptConnection(endpointId: String) {
+        val state = _uiState.value
+        val config = state.config ?: return
+        if (!state.isActive || connectedEndpoints.containsKey(endpointId) || pendingEndpoints.contains(endpointId)) return
+
+        pendingEndpoints.add(endpointId)
+        connectionsClient.requestConnection(
+            "${config.riderId}|${config.callsign}",
+            endpointId,
+            connectionLifecycleCallback
+        ).addOnFailureListener {
+            pendingEndpoints.remove(endpointId)
+            scheduleConnectionRetry(endpointId)
+        }
+    }
+
+    private fun scheduleConnectionRetry(endpointId: String) {
+        val attempt = (retryCounts[endpointId] ?: 0) + 1
+        if (attempt > MAX_CONNECT_RETRIES) return
+        retryCounts[endpointId] = attempt
+        scope.launch {
+            delay(attempt * 1800L)
+            if (_uiState.value.isActive && !connectedEndpoints.containsKey(endpointId)) {
+                attemptConnection(endpointId)
+            }
+        }
+    }
+
     private fun startNearbyMesh(config: SquadConfig) {
         val endpointName = "${config.riderId}|${config.callsign}"
         val serviceId = config.normalizedChannelId
@@ -442,16 +704,22 @@ class MeshSquadManager(private val appContext: Context) {
         connectionsClient.startAdvertising(endpointName, serviceId, connectionLifecycleCallback, advOptions)
             .addOnSuccessListener {
                 _uiState.update {
-                    if (it.directPeerCount == 0) it.copy(statusText = "Scanning nearby (${config.normalizedCode})...") else it
+                    if (it.directPeerCount == 0 && it.hardwareWarning == null) {
+                        it.copy(statusText = "Scanning (${config.normalizedCode})...")
+                    } else it
                 }
             }
             .addOnFailureListener { err ->
-                _uiState.update { it.copy(statusText = "Mesh advertise error: ${err.localizedMessage ?: "Check BT/Wi-Fi"}") }
+                _uiState.update {
+                    it.copy(statusText = "Scan paused: ${err.localizedMessage ?: "Check Bluetooth/Location"}")
+                }
             }
 
         connectionsClient.startDiscovery(serviceId, discoveryCallback, discOptions)
             .addOnFailureListener { err ->
-                _uiState.update { it.copy(statusText = "Mesh scan error: ${err.localizedMessage ?: "Check BT/Wi-Fi"}") }
+                _uiState.update {
+                    it.copy(statusText = "Scan error: ${err.localizedMessage ?: "Check Bluetooth/Location"}")
+                }
             }
     }
 
@@ -459,7 +727,7 @@ class MeshSquadManager(private val appContext: Context) {
     private fun startSensorsAndLocation() {
         runCatching {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2500L, 2f, locationListener)
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2200L, 2f, locationListener)
             }
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 5f, locationListener)
@@ -486,13 +754,51 @@ class MeshSquadManager(private val appContext: Context) {
         beaconJob?.cancel()
         beaconJob = scope.launch {
             while (isActive) {
+                val now = System.currentTimeMillis()
+                pruneStalePeers(now)
                 if (connectedEndpoints.isNotEmpty()) {
                     sendBeaconNow()
                     checkLeftBehindMembers()
                 }
+                val isTracking = _uiState.value.trackedMemberId != null
                 val isMoving = _uiState.value.selfSpeedKmh > 3.5f
-                delay(if (isMoving) 3000L else 6000L)
+                delay(if (isTracking || isMoving) 2500L else 5500L)
             }
+        }
+    }
+
+    private fun startWatchdogLoop() {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(RESCAN_WATCHDOG_MS)
+                val hwWarning = checkHardwareWarning()
+                _uiState.update { it.copy(hardwareWarning = hwWarning) }
+                if (hwWarning == null && connectedEndpoints.isEmpty() && _uiState.value.isActive) {
+                    val config = _uiState.value.config ?: continue
+                    runCatching { connectionsClient.stopDiscovery() }
+                    delay(350L)
+                    if (_uiState.value.isActive) {
+                        val discOptions = DiscoveryOptions.Builder().setStrategy(Strategy.P2P_CLUSTER).build()
+                        connectionsClient.startDiscovery(config.normalizedChannelId, discoveryCallback, discOptions)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pruneStalePeers(now: Long) {
+        _uiState.update { state ->
+            var changed = false
+            val updated = state.members.mapValues { (_, member) ->
+                if (member.isConnected && (now - member.lastSeenMs) > PEER_STALE_MS) {
+                    changed = true
+                    member.copy(isConnected = false, isDirectPeer = false)
+                } else {
+                    member
+                }
+            }
+            if (changed) state.copy(members = updated) else state
         }
     }
 
@@ -514,6 +820,7 @@ class MeshSquadManager(private val appContext: Context) {
             longitude = lon,
             speedKmh = state.selfSpeedKmh,
             batteryPct = battery,
+            allowBuzz = state.allowIncomingBuzz,
             timestampMs = System.currentTimeMillis()
         )
         seenMsgIds.add(packet.msgId)
@@ -522,7 +829,8 @@ class MeshSquadManager(private val appContext: Context) {
 
     private fun handleIncomingPacket(packet: MeshPacket, fromEndpointId: String) {
         val now = System.currentTimeMillis()
-        val mode = _uiState.value.config?.mode ?: com.squadping.app.model.SquadMode.FRIENDS_HANGOUT
+        val stateNow = _uiState.value
+        val mode = stateNow.config?.mode ?: SquadMode.FRIENDS_HANGOUT
 
         when (packet) {
             is MeshPacket.Beacon -> {
@@ -538,42 +846,73 @@ class MeshSquadManager(private val appContext: Context) {
                         lastSeenMs = now,
                         lastMovingMs = if (isMoving) now else existing.lastMovingMs,
                         hops = packet.hopCount + 1,
-                        isDirectPeer = packet.hopCount == 0
+                        isDirectPeer = packet.hopCount == 0,
+                        isConnected = true,
+                        allowBuzz = packet.allowBuzz
                     )
                     state.copy(members = state.members + (packet.originId to updatedMember))
                 }
+                evaluateTrackedProximityFeedback()
             }
             is MeshPacket.Signal -> {
-                val label = packet.signalType.labelFor(mode)
-                _uiState.update { state ->
-                    val existing = state.members[packet.originId]
-                    val updatedMember = (existing ?: SquadMember(packet.originId, packet.callsign)).copy(
-                        callsign = packet.callsign,
-                        lastSeenMs = now,
-                        activeSignal = packet.signalType,
-                        activeSignalAtMs = now
-                    )
-                    state.copy(
-                        members = state.members + (packet.originId to updatedMember),
-                        latestAlert = SquadAlert(
-                            id = packet.msgId.toString(),
-                            senderName = packet.callsign,
-                            message = "${packet.callsign}: $label",
-                            isUrgent = packet.signalType.isUrgent,
-                            timestampMs = now
+                if (packet.signalType == TacticalSignalType.BUZZ_NUDGE) {
+                    val selfId = stateNow.config?.riderId
+                    if (packet.targetRiderId == selfId && stateNow.allowIncomingBuzz) {
+                        vibrateBuzzPattern()
+                        _uiState.update {
+                            it.copy(
+                                latestAlert = SquadAlert(
+                                    id = packet.msgId.toString(),
+                                    senderName = packet.callsign,
+                                    message = "${packet.callsign} is nearby and buzzing you",
+                                    isUrgent = false,
+                                    timestampMs = now
+                                )
+                            )
+                        }
+                        scope.launch(Dispatchers.IO) { audioEngine.playTargetArrivedChime(scope) }
+                    }
+                } else {
+                    val label = packet.signalType.labelFor(mode)
+                    _uiState.update { state ->
+                        val existing = state.members[packet.originId]
+                        val updatedMember = (existing ?: SquadMember(packet.originId, packet.callsign)).copy(
+                            callsign = packet.callsign,
+                            lastSeenMs = now,
+                            isConnected = true,
+                            activeSignal = packet.signalType,
+                            activeSignalAtMs = now
                         )
-                    )
+                        state.copy(
+                            members = state.members + (packet.originId to updatedMember),
+                            latestAlert = SquadAlert(
+                                id = packet.msgId.toString(),
+                                senderName = packet.callsign,
+                                message = "${packet.callsign}: $label",
+                                isUrgent = packet.signalType.isUrgent,
+                                timestampMs = now
+                            )
+                        )
+                    }
+                    scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent, scope) }
                 }
-                scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent, scope) }
             }
             is MeshPacket.Voice -> {
                 scope.launch(Dispatchers.IO) { audioEngine.playVoiceChunk(packet.pcmAudio, scope) }
                 synchronized(voiceBufferLock) {
-                    val entry = incomingVoiceBuffers.getOrPut(packet.originId) {
-                        packet.callsign to ByteArrayOutputStream()
+                    val existing = incomingVoiceBuffers[packet.originId]
+                    val acc = if (existing == null || existing.sessionId != packet.sessionId) {
+                        IncomingVoiceAccumulator(
+                            sessionId = packet.sessionId,
+                            senderId = packet.originId,
+                            senderName = packet.callsign,
+                            stream = ByteArrayOutputStream()
+                        ).also { incomingVoiceBuffers[packet.originId] = it }
+                    } else {
+                        existing
                     }
-                    if (entry.second.size() + packet.pcmAudio.size <= MAX_CLIP_BYTES) {
-                        entry.second.write(packet.pcmAudio)
+                    if (acc.stream.size() + packet.pcmAudio.size <= MAX_CLIP_BYTES) {
+                        acc.stream.write(packet.pcmAudio)
                     }
                 }
                 _uiState.update { it.copy(activeSpeakerName = packet.callsign) }
@@ -602,6 +941,7 @@ class MeshSquadManager(private val appContext: Context) {
                 _uiState.update { state ->
                     state.copy(
                         chatMessages = (state.chatMessages + chatMsg).takeLast(MAX_CHAT_MESSAGES),
+                        hasUnreadActivity = if (!isChatTabVisible) true else state.hasUnreadActivity,
                         latestAlert = SquadAlert(
                             id = "chat_${packet.msgId}",
                             senderName = packet.callsign,
@@ -613,6 +953,32 @@ class MeshSquadManager(private val appContext: Context) {
                 }
                 scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(urgent = false, scope = scope) }
             }
+            is MeshPacket.Delete -> {
+                when (packet.kind) {
+                    DeleteTargetKind.CHAT -> {
+                        _uiState.update { state ->
+                            state.copy(
+                                chatMessages = state.chatMessages.filterNot {
+                                    it.id == packet.targetId && it.senderId == packet.originId
+                                }
+                            )
+                        }
+                    }
+                    DeleteTargetKind.VOICE_CLIP -> {
+                        _uiState.update { state ->
+                            if (state.playingClipId == packet.targetId) {
+                                audioEngine.stopReplay()
+                            }
+                            state.copy(
+                                voiceClips = state.voiceClips.filterNot {
+                                    it.id == packet.targetId && it.senderId == packet.originId
+                                },
+                                playingClipId = if (state.playingClipId == packet.targetId) null else state.playingClipId
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (packet.ttl > 1) {
@@ -622,24 +988,84 @@ class MeshSquadManager(private val appContext: Context) {
         }
     }
 
+    private fun evaluateTrackedProximityFeedback() {
+        val state = _uiState.value
+        val targetId = state.trackedMemberId ?: return
+        val member = state.members[targetId] ?: return
+        val now = System.currentTimeMillis()
+
+        val gpsDist = if (state.selfLat != null && state.selfLon != null &&
+            member.latitude != null && member.longitude != null
+        ) {
+            GeoRadarMath.distanceMeters(state.selfLat, state.selfLon, member.latitude, member.longitude)
+        } else null
+
+        val bleFresh = (now - member.bleLastSeenMs) < 6_000L
+        val tier = GeoRadarMath.resolveProximityTier(gpsDist, member.bleRssiDbm, bleFresh)
+
+        when (tier) {
+            ProximityTier.ARRIVED -> {
+                if (arrivedNotifiedForTargetId != targetId) {
+                    arrivedNotifiedForTargetId = targetId
+                    vibrateDoubleArrive()
+                    scope.launch(Dispatchers.IO) { audioEngine.playTargetArrivedChime(scope) }
+                }
+            }
+            ProximityTier.CLOSE -> {
+                arrivedNotifiedForTargetId = null
+                if (now - lastProximityTickMs > 1200L) {
+                    lastProximityTickMs = now
+                    vibrateLightTick()
+                    scope.launch(Dispatchers.IO) { audioEngine.playProximityTick(scope) }
+                }
+            }
+            ProximityTier.APPROACHING -> {
+                arrivedNotifiedForTargetId = null
+                if (now - lastProximityTickMs > 2600L) {
+                    lastProximityTickMs = now
+                    vibrateLightTick()
+                }
+            }
+            ProximityTier.FAR -> {
+                arrivedNotifiedForTargetId = null
+            }
+        }
+    }
+
     private fun flushIncomingVoiceClips() {
         val finalized = synchronized(voiceBufferLock) {
-            val items = incomingVoiceBuffers.entries.mapNotNull { (_, pair) ->
-                val pcm = pair.second.toByteArray()
-                if (pcm.size >= MIN_CLIP_BYTES) pair.first to pcm else null
+            val items = incomingVoiceBuffers.values.mapNotNull { acc ->
+                val pcm = acc.stream.toByteArray()
+                if (pcm.size >= MIN_CLIP_BYTES) acc to pcm else null
             }
             incomingVoiceBuffers.clear()
             items
         }
-        finalized.forEach { (senderName, pcm) ->
-            saveVoiceClip(senderName = senderName, isMine = false, pcmBytes = pcm)
+        finalized.forEach { (acc, pcm) ->
+            saveVoiceClip(
+                clipId = acc.sessionId.toString(),
+                senderId = acc.senderId,
+                senderName = acc.senderName,
+                isMine = false,
+                pcmBytes = pcm
+            )
+        }
+        if (finalized.isNotEmpty() && !isChatTabVisible) {
+            _uiState.update { it.copy(hasUnreadActivity = true) }
         }
     }
 
-    private fun saveVoiceClip(senderName: String, isMine: Boolean, pcmBytes: ByteArray) {
+    private fun saveVoiceClip(
+        clipId: String,
+        senderId: String,
+        senderName: String,
+        isMine: Boolean,
+        pcmBytes: ByteArray
+    ) {
         val durationMs = ((pcmBytes.size / 2.0) / WalkieTalkieAudioEngine.SAMPLE_RATE * 1000.0).toLong()
         val clip = VoiceClipItem(
-            id = nextMsgId().toString(),
+            id = clipId,
+            senderId = senderId,
             senderName = senderName,
             timestampMs = System.currentTimeMillis(),
             durationMs = durationMs,
@@ -660,6 +1086,7 @@ class MeshSquadManager(private val appContext: Context) {
         if (now - lastGapAlertAtMs < 25_000L) return
 
         for (member in state.members.values) {
+            if (!member.isConnected) continue
             val mLat = member.latitude ?: continue
             val mLon = member.longitude ?: continue
             val dist = GeoRadarMath.distanceMeters(selfLat, selfLon, mLat, mLon)
@@ -695,6 +1122,34 @@ class MeshSquadManager(private val appContext: Context) {
         return runCatching {
             batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
         }.getOrDefault(100)
+    }
+
+    private fun vibratorInstance(): Vibrator? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+    }
+
+    private fun vibrateLightTick() {
+        runCatching {
+            vibratorInstance()?.vibrate(VibrationEffect.createOneShot(25L, 90))
+        }
+    }
+
+    private fun vibrateDoubleArrive() {
+        runCatching {
+            vibratorInstance()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 80, 70, 130), -1))
+        }
+    }
+
+    private fun vibrateBuzzPattern() {
+        runCatching {
+            vibratorInstance()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 140, 90, 140, 90, 200), -1))
+        }
     }
 
     private fun nextMsgId(): Long {

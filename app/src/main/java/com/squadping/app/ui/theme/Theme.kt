@@ -9,35 +9,43 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+/**
+ * Refined Midnight Slate & Cobalt Blue palette.
+ * Designed for calm readability, outdoor clarity, and an understated flagship feel.
+ */
 object SquadColors {
-    val Background = Color(0xFF090D12)
-    val Surface = Color(0xFF111821)
-    val SurfaceElevated = Color(0xFF18222E)
-    val RadarGreen = Color(0xFF10B981)
-    val RadarGreenBright = Color(0xFF34D399)
-    val RadarCyan = Color(0xFF38BDF8)
-    val WarningAmber = Color(0xFFF59E0B)
-    val AlertRed = Color(0xFFEF4444)
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextMuted = Color(0xFF94A3B8)
-    val Border = Color(0xFF223040)
+    val Background = Color(0xFF0B0F17)
+    val Surface = Color(0xFF131924)
+    val SurfaceElevated = Color(0xFF1B2332)
+    val Border = Color(0xFF232D3F)
+
+    val PrimaryAccent = Color(0xFF4C8DFF)
+    val AccentSoft = Color(0xFF7AA8FF)
+    val Platinum = Color(0xFFF3F6FA)
+
+    val StatusEmerald = Color(0xFF2EC47A)
+    val WarningAmber = Color(0xFFE5A93B)
+    val AlertCrimson = Color(0xFFE5484D)
+
+    val TextPrimary = Color(0xFFF3F6FA)
+    val TextMuted = Color(0xFF8D99AE)
 
     val BeaconPalette = listOf(
-        Color(0xFF10B981), // Emerald
-        Color(0xFF38BDF8), // Sky Cyan
-        Color(0xFFF59E0B), // Amber Gold
-        Color(0xFFEC4899), // Neon Pink
-        Color(0xFFA855F7)  // Electric Violet
+        Color(0xFF4C8DFF), // Cobalt
+        Color(0xFFD99B26), // Warm Gold
+        Color(0xFFD94E78), // Deep Coral Rose
+        Color(0xFF8B6CE8), // Royal Violet
+        Color(0xFF2EC47A)  // Sage Emerald
     )
 }
 
 private val TacticalColorScheme = darkColorScheme(
-    primary = SquadColors.RadarGreen,
-    onPrimary = Color(0xFF03150E),
-    secondary = SquadColors.RadarCyan,
-    onSecondary = Color(0xFF05131E),
+    primary = SquadColors.PrimaryAccent,
+    onPrimary = Color(0xFFFFFFFF),
+    secondary = SquadColors.AccentSoft,
+    onSecondary = Color(0xFF071326),
     tertiary = SquadColors.WarningAmber,
-    error = SquadColors.AlertRed,
+    error = SquadColors.AlertCrimson,
     background = SquadColors.Background,
     onBackground = SquadColors.TextPrimary,
     surface = SquadColors.Surface,
@@ -51,7 +59,7 @@ private val SquadTypography = Typography(
     headlineSmall = TextStyle(
         fontSize = 24.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
         fontSize = 16.sp,
