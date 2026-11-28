@@ -17,10 +17,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.squadping.app.model.DeleteTargetKind
+import com.squadping.app.model.SquadConfig
+import com.squadping.app.model.SquadMode
 import com.squadping.app.service.SquadRuntime
 import com.squadping.app.ui.JoinSquadScreen
 import com.squadping.app.ui.SquadCockpitScreen
@@ -52,6 +55,23 @@ class MainActivity : ComponentActivity() {
         }
         val savedName = prefs.getString("callsign", "") ?: ""
         val savedCode = prefs.getString("squad_code", "") ?: ""
+        val savedModeName = prefs.getString("last_mode", SquadMode.FRIENDS_HANGOUT.name) ?: SquadMode.FRIENDS_HANGOUT.name
+        val savedMode = runCatching { SquadMode.valueOf(savedModeName) }.getOrDefault(SquadMode.FRIENDS_HANGOUT)
+        val savedMaxGap = prefs.getInt("last_max_gap", savedMode.defaultMaxGapMeters)
+        val savedRadioFx = prefs.getBoolean("last_radio_fx", true)
+        val hasLastSession = prefs.getBoolean("has_last_session", false) &&
+            savedName.isNotBlank() && savedCode.isNotBlank()
+
+        val initialLastConfig = if (hasLastSession) {
+            SquadConfig(
+                riderId = riderId,
+                callsign = savedName,
+                squadCode = savedCode,
+                mode = savedMode,
+                maxGapMeters = savedMaxGap,
+                radioFxEnabled = savedRadioFx
+            )
+        } else null
 
         hasAllPermissions = checkRequiredPermissions()
         preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
@@ -61,6 +81,7 @@ class MainActivity : ComponentActivity() {
                 val uiState by SquadRuntime.uiState(this).collectAsState()
                 val manager = SquadRuntime.getManager(this)
                 var keepScreenOn by rememberSaveable { mutableStateOf(false) }
+                var lastSessionConfig by remember { mutableStateOf(initialLastConfig) }
 
                 LaunchedEffect(uiState.isActive, keepScreenOn) {
                     if (uiState.isActive && keepScreenOn) {
@@ -74,16 +95,26 @@ class MainActivity : ComponentActivity() {
                     JoinSquadScreen(
                         initialCallsign = savedName,
                         initialSquadCode = savedCode,
+                        lastSessionConfig = lastSessionConfig,
                         hasAllPermissions = hasAllPermissions,
                         hardwareWarning = preflightHardwareWarning,
                         onRequestPermissions = { requestMissingPermissions() },
                         onOpenSettings = { openConnectivitySettings() },
                         onShareSquadCode = { code -> shareSquadInvite(code) },
+                        onDismissLastSession = {
+                            lastSessionConfig = null
+                            prefs.edit().putBoolean("has_last_session", false).apply()
+                        },
                         onJoinSquad = { config ->
                             prefs.edit()
                                 .putString("callsign", config.callsign)
                                 .putString("squad_code", config.squadCode)
+                                .putString("last_mode", config.mode.name)
+                                .putInt("last_max_gap", config.maxGapMeters)
+                                .putBoolean("last_radio_fx", config.radioFxEnabled)
+                                .putBoolean("has_last_session", true)
                                 .apply()
+                            lastSessionConfig = config
                             SquadRuntime.startSquad(this, config)
                         },
                         riderId = riderId
@@ -130,7 +161,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasAllPermissions = checkRequiredPermissions()
-        preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
+        val manager = SquadRuntime.getManager(this)
+        preflightHardwareWarning = manager.checkHardwareWarning()
+        manager.refreshHardwareAndRescanIfNeeded()
     }
 
     private fun openConnectivitySettings() {

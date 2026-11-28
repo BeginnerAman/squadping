@@ -1,5 +1,6 @@
 package com.squadping.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -128,8 +129,22 @@ fun SquadCockpitScreen(
     var showBeaconOverlay by rememberSaveable { mutableStateOf(false) }
     var showControlsSheet by rememberSaveable { mutableStateOf(false) }
     var showSosDialog by rememberSaveable { mutableStateOf(false) }
+    var showExitDialog by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
     var chatDraft by rememberSaveable { mutableStateOf("") }
+
+    BackHandler(enabled = true) {
+        when {
+            showBeaconOverlay -> showBeaconOverlay = false
+            showControlsSheet -> showControlsSheet = false
+            pendingDelete != null -> pendingDelete = null
+            showSosDialog -> showSosDialog = false
+            showExitDialog -> showExitDialog = false
+            uiState.trackedMemberId != null -> onSelectTrackedMember(null)
+            selectedTab == 1 -> selectedTab = 0
+            else -> showExitDialog = true
+        }
+    }
 
     val density = LocalDensity.current
     val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
@@ -264,7 +279,7 @@ fun SquadCockpitScreen(
                             description = "Leave Squad",
                             active = true,
                             activeColor = SquadColors.AlertCrimson,
-                            onClick = onLeaveSquad
+                            onClick = { showExitDialog = true }
                         )
                     }
                 }
@@ -973,6 +988,77 @@ fun SquadCockpitScreen(
                                 Text(
                                     text = "Cancel",
                                     color = SquadColors.TextMuted,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clean Stacked Exit Confirmation Dialog
+        if (showExitDialog) {
+            Dialog(onDismissRequest = { showExitDialog = false }) {
+                Surface(
+                    color = SquadColors.Surface,
+                    border = BorderStroke(1.dp, SquadColors.Border),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Leave ${config?.normalizedCode ?: "Squad"}?",
+                            color = SquadColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "You will disconnect from offline voice, live radar, and squad chat. You can reconnect anytime.",
+                            color = SquadColors.TextMuted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Surface(
+                            onClick = {
+                                showExitDialog = false
+                                onLeaveSquad()
+                            },
+                            color = SquadColors.AlertCrimson.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Leave Squad",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showExitDialog = false },
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Stay Connected",
+                                    color = SquadColors.TextPrimary,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium
                                 )

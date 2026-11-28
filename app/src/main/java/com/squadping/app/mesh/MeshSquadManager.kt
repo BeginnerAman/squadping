@@ -304,6 +304,20 @@ class MeshSquadManager(private val appContext: Context) {
         }
     }
 
+    fun refreshHardwareAndRescanIfNeeded() {
+        val state = _uiState.value
+        if (!state.isActive) return
+        val previousWarning = state.hardwareWarning
+        val currentWarning = checkHardwareWarning()
+        if (currentWarning != previousWarning) {
+            _uiState.update { it.copy(hardwareWarning = currentWarning) }
+            if (previousWarning != null && currentWarning == null) {
+                startSensorsAndLocation()
+                rescanNow()
+            }
+        }
+    }
+
     fun startSquad(config: SquadConfig) {
         if (_uiState.value.isActive) {
             stopSquad()
