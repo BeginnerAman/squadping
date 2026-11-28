@@ -10,6 +10,7 @@ import android.media.audiofx.NoiseSuppressor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -18,17 +19,21 @@ import kotlin.math.sin
 /**
  * Low-bandwidth walkie-talkie audio capture, playback, and synthesized tactical alert chimes.
  * Uses 8 kHz 16-bit mono PCM (16 KB/s) so voice packets relay smoothly across BLE/Wi-Fi Direct hops.
+ * Automatically pauses AudioTrack when idle so the device audio DSP can enter low-power sleep.
  */
 class WalkieTalkieAudioEngine {
     companion object {
         const val SAMPLE_RATE = 8000
         const val CHUNK_BYTES = 3200 // 200ms per mesh voice packet
+        private const val TRACK_IDLE_PAUSE_MS = 1500L
     }
 
     private val trackLock = Any()
     private var audioTrack: AudioTrack? = null
     private var recordJob: Job? = null
+    private var idlePauseJob: Job? = null
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
 
     @SuppressLint("MissingPermission")
     fun startRecording(
@@ -44,7 +49,7 @@ class WalkieTalkieAudioEngine {
         ).coerceAtLeast(CHUNK_BYTES * 2)
 
         val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
@@ -57,7 +62,7 @@ class WalkieTalkieAudioEngine {
         }
 
         if (NoiseSuppressor.isAvailable()) {
-            runCatching { NoiseSuppressor.create(recorder.audioSessionId) }
+            noiseSuppressor = runCatching { NoiseSuppressor.create(recorder.audioSessionId) }.getOrNull()
         }
 
         audioRecord = recorder
@@ -82,6 +87,8 @@ class WalkieTalkieAudioEngine {
     fun stopRecording() {
         recordJob?.cancel()
         recordJob = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
         runCatching {
             audioRecord?.stop()
             audioRecord?.release()
@@ -89,7 +96,7 @@ class WalkieTalkieAudioEngine {
         audioRecord = null
     }
 
-    fun playVoiceChunk(pcmBytes: ByteArray) {
+    fun playVoiceChunk(pcmBytes: ByteArray, scope: CoroutineScope? = null) {
         synchronized(trackLock) {
             val track = ensureAudioTrack() ?: return
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
@@ -97,22 +104,40 @@ class WalkieTalkieAudioEngine {
             }
             track.write(pcmBytes, 0, pcmBytes.size)
         }
+        scope?.let { scheduleIdlePause(it) }
     }
 
-    fun playRogerBeep() {
-        playSynthTone(freqHz = 1180.0, durationMs = 70)
+    fun playRogerBeep(scope: CoroutineScope? = null) {
+        playSynthTone(freqHz = 1180.0, durationMs = 70, scope = scope)
     }
 
-    fun playAlertChime(urgent: Boolean) {
+    fun playAlertChime(urgent: Boolean, scope: CoroutineScope? = null) {
         if (urgent) {
-            playSynthTone(freqHz = 980.0, durationMs = 120)
-            playSynthTone(freqHz = 1320.0, durationMs = 160)
+            playSynthTone(freqHz = 980.0, durationMs = 120, scope = scope)
+            playSynthTone(freqHz = 1320.0, durationMs = 160, scope = scope)
         } else {
-            playSynthTone(freqHz = 760.0, durationMs = 110)
+            playSynthTone(freqHz = 760.0, durationMs = 110, scope = scope)
         }
     }
 
-    private fun playSynthTone(freqHz: Double, durationMs: Int) {
+    private fun scheduleIdlePause(scope: CoroutineScope) {
+        idlePauseJob?.cancel()
+        idlePauseJob = scope.launch(Dispatchers.IO) {
+            delay(TRACK_IDLE_PAUSE_MS)
+            synchronized(trackLock) {
+                runCatching {
+                    audioTrack?.let {
+                        if (it.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                            it.pause()
+                            it.flush()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun playSynthTone(freqHz: Double, durationMs: Int, scope: CoroutineScope?) {
         val sampleCount = (SAMPLE_RATE * durationMs) / 1000
         val pcm = ByteArray(sampleCount * 2)
         for (i in 0 until sampleCount) {
@@ -122,7 +147,7 @@ class WalkieTalkieAudioEngine {
             pcm[i * 2] = (sample.toInt() and 0xFF).toByte()
             pcm[i * 2 + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
         }
-        playVoiceChunk(pcm)
+        playVoiceChunk(pcm, scope)
     }
 
     private fun ensureAudioTrack(): AudioTrack? {
@@ -163,6 +188,8 @@ class WalkieTalkieAudioEngine {
     }
 
     fun release() {
+        idlePauseJob?.cancel()
+        idlePauseJob = null
         stopRecording()
         synchronized(trackLock) {
             runCatching {

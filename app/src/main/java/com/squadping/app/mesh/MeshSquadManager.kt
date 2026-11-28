@@ -95,6 +95,7 @@ class MeshSquadManager(private val appContext: Context) {
 
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
+    private var lastReportedHeadingDeg = -999f
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -134,7 +135,13 @@ class MeshSquadManager(private val appContext: Context) {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
                 SensorManager.getOrientation(rotationMatrix, orientationAngles)
                 val azimuthDeg = ((Math.toDegrees(orientationAngles[0].toDouble()).toFloat()) + 360f) % 360f
-                _uiState.update { it.copy(selfHeadingDeg = azimuthDeg) }
+                val delta = kotlin.math.abs(azimuthDeg - lastReportedHeadingDeg)
+                val wrappedDelta = if (delta > 180f) 360f - delta else delta
+                // Deadband avoids 15-20Hz UI recompositions from sensor jitter
+                if (lastReportedHeadingDeg < 0f || wrappedDelta >= 2.5f) {
+                    lastReportedHeadingDeg = azimuthDeg
+                    _uiState.update { it.copy(selfHeadingDeg = azimuthDeg) }
+                }
             }
         }
 
@@ -279,7 +286,7 @@ class MeshSquadManager(private val appContext: Context) {
         if (!_uiState.value.isTransmittingVoice) return
         audioEngine.stopRecording()
         if (playBeep) {
-            scope.launch(Dispatchers.IO) { audioEngine.playRogerBeep() }
+            scope.launch(Dispatchers.IO) { audioEngine.playRogerBeep(scope) }
         }
         _uiState.update { it.copy(isTransmittingVoice = false, isVoiceLocked = false) }
     }
@@ -312,7 +319,7 @@ class MeshSquadManager(private val appContext: Context) {
                 )
             )
         }
-        scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(signalType.isUrgent) }
+        scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(signalType.isUrgent, scope) }
     }
 
     fun clearAlert() {
@@ -363,7 +370,7 @@ class MeshSquadManager(private val appContext: Context) {
         runCatching {
             val rotSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             if (rotSensor != null) {
-                sensorManager.registerListener(compassListener, rotSensor, SensorManager.SENSOR_DELAY_UI)
+                sensorManager.registerListener(compassListener, rotSensor, SensorManager.SENSOR_DELAY_NORMAL)
             }
         }
     }
@@ -377,9 +384,12 @@ class MeshSquadManager(private val appContext: Context) {
         beaconJob?.cancel()
         beaconJob = scope.launch {
             while (isActive) {
-                sendBeaconNow()
-                checkLeftBehindMembers()
-                delay(3000L)
+                if (connectedEndpoints.isNotEmpty()) {
+                    sendBeaconNow()
+                    checkLeftBehindMembers()
+                }
+                val isMoving = _uiState.value.selfSpeedKmh > 3.5f
+                delay(if (isMoving) 3000L else 6000L)
             }
         }
     }
@@ -450,10 +460,10 @@ class MeshSquadManager(private val appContext: Context) {
                         )
                     )
                 }
-                scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent) }
+                scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent, scope) }
             }
             is MeshPacket.Voice -> {
-                scope.launch(Dispatchers.IO) { audioEngine.playVoiceChunk(packet.pcmAudio) }
+                scope.launch(Dispatchers.IO) { audioEngine.playVoiceChunk(packet.pcmAudio, scope) }
                 _uiState.update { it.copy(activeSpeakerName = packet.callsign) }
                 speakerClearJob?.cancel()
                 speakerClearJob = scope.launch {
@@ -497,7 +507,7 @@ class MeshSquadManager(private val appContext: Context) {
                         )
                     )
                 }
-                scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(urgent = true) }
+                scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(urgent = true, scope = scope) }
                 break
             }
         }

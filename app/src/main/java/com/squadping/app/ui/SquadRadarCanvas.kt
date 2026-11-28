@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -33,6 +35,7 @@ import kotlin.math.sin
 /**
  * Live Fighter-Jet style tactical radar.
  * Draws relative positions of squad members using offline phone GPS + compass heading.
+ * Pre-allocates Paint/Path objects with remember to keep Canvas draw loops allocation-free.
  */
 @Composable
 fun SquadRadarCanvas(
@@ -48,7 +51,7 @@ fun SquadRadarCanvas(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "sweepAngle"
@@ -63,6 +66,35 @@ fun SquadRadarCanvas(
         label = "pulse"
     )
 
+    val textPaint = remember {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#8B9BB4")
+            textSize = 30f
+            textAlign = android.graphics.Paint.Align.CENTER
+            isAntiAlias = true
+            isFakeBoldText = true
+        }
+    }
+    val memberPaint = remember {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#F1F5F9")
+            textSize = 28f
+            textAlign = android.graphics.Paint.Align.CENTER
+            isAntiAlias = true
+            isFakeBoldText = true
+        }
+    }
+    val subPaint = remember {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#94A3B8")
+            textSize = 23f
+            textAlign = android.graphics.Paint.Align.CENTER
+            isAntiAlias = true
+        }
+    }
+    val arrowPath = remember { Path() }
+    val cardinals = remember { listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0) }
+
     val maxRadarMeters = (maxGapMeters * 1.4f).coerceAtLeast(350f)
     val nowMs = System.currentTimeMillis()
 
@@ -71,7 +103,6 @@ fun SquadRadarCanvas(
             val radius = min(size.width, size.height) * 0.44f
             val center = Offset(size.width / 2f, size.height / 2f)
 
-            // Outer tactical dark disc
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(Color(0xFF0E2119), SquadColors.Background),
@@ -82,7 +113,6 @@ fun SquadRadarCanvas(
                 center = center
             )
 
-            // Sweep sector glow
             drawArc(
                 brush = Brush.sweepGradient(
                     0.0f to Color.Transparent,
@@ -94,10 +124,9 @@ fun SquadRadarCanvas(
                 sweepAngle = 70f,
                 useCenter = true,
                 topLeft = Offset(center.x - radius, center.y - radius),
-                size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f)
+                size = Size(radius * 2f, radius * 2f)
             )
 
-            // Concentric range rings
             listOf(0.33f, 0.66f, 1.0f).forEach { factor ->
                 drawCircle(
                     color = SquadColors.RadarGreen.copy(alpha = if (factor == 1f) 0.45f else 0.2f),
@@ -107,7 +136,6 @@ fun SquadRadarCanvas(
                 )
             }
 
-            // Crosshairs
             drawLine(
                 color = SquadColors.RadarGreen.copy(alpha = 0.16f),
                 start = Offset(center.x - radius, center.y),
@@ -121,15 +149,6 @@ fun SquadRadarCanvas(
                 strokeWidth = 1.2f
             )
 
-            // Cardinal compass letters rotating with phone heading
-            val textPaint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#8B9BB4")
-                textSize = 30f
-                textAlign = android.graphics.Paint.Align.CENTER
-                isAntiAlias = true
-                isFakeBoldText = true
-            }
-            val cardinals = listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0)
             cardinals.forEach { (label, deg) ->
                 val relDeg = GeoRadarMath.relativeAngleDegrees(deg, selfHeadingDeg.toDouble())
                 val rad = Math.toRadians(relDeg - 90.0)
@@ -138,30 +157,13 @@ fun SquadRadarCanvas(
                 drawContext.canvas.nativeCanvas.drawText(label, cx, cy, textPaint)
             }
 
-            // Self directional arrow at center
-            val arrowPath = Path().apply {
-                moveTo(center.x, center.y - 16f)
-                lineTo(center.x + 11f, center.y + 12f)
-                lineTo(center.x, center.y + 6f)
-                lineTo(center.x - 11f, center.y + 12f)
-                close()
-            }
+            arrowPath.reset()
+            arrowPath.moveTo(center.x, center.y - 16f)
+            arrowPath.lineTo(center.x + 11f, center.y + 12f)
+            arrowPath.lineTo(center.x, center.y + 6f)
+            arrowPath.lineTo(center.x - 11f, center.y + 12f)
+            arrowPath.close()
             drawPath(arrowPath, color = SquadColors.RadarCyan)
-
-            // Squad member dots
-            val memberPaint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#F1F5F9")
-                textSize = 28f
-                textAlign = android.graphics.Paint.Align.CENTER
-                isAntiAlias = true
-                isFakeBoldText = true
-            }
-            val subPaint = android.graphics.Paint().apply {
-                color = android.graphics.Color.parseColor("#94A3B8")
-                textSize = 23f
-                textAlign = android.graphics.Paint.Align.CENTER
-                isAntiAlias = true
-            }
 
             if (selfLat != null && selfLon != null) {
                 members.forEach { member ->

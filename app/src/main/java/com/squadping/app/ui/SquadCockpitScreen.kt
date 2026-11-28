@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -49,6 +50,8 @@ import com.squadping.app.util.GeoRadarMath
 @Composable
 fun SquadCockpitScreen(
     uiState: SquadUiState,
+    keepScreenOn: Boolean,
+    onToggleKeepScreenOn: () -> Unit,
     onPttPress: () -> Unit,
     onPttRelease: () -> Unit,
     onToggleHandsFreeMic: () -> Unit,
@@ -63,6 +66,7 @@ fun SquadCockpitScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(SquadColors.Background)
+            .systemBarsPadding()
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -101,12 +105,32 @@ fun SquadCockpitScreen(
                 )
             }
 
-            OutlinedButton(
-                onClick = onLeaveSquad,
-                border = BorderStroke(1.dp, SquadColors.AlertRed.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text("EXIT", color = SquadColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onToggleKeepScreenOn,
+                    color = if (keepScreenOn) SquadColors.WarningAmber.copy(alpha = 0.2f) else SquadColors.SurfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (keepScreenOn) SquadColors.WarningAmber else SquadColors.Border
+                    ),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = if (keepScreenOn) "☀️ ON" else "🌙 AUTO",
+                        color = if (keepScreenOn) SquadColors.WarningAmber else SquadColors.TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onLeaveSquad,
+                    border = BorderStroke(1.dp, SquadColors.AlertRed.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("EXIT", color = SquadColors.AlertRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 

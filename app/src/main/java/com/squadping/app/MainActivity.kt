@@ -9,9 +9,11 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.squadping.app.service.SquadRuntime
@@ -32,7 +34,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val prefs = getSharedPreferences("squadping_prefs", Context.MODE_PRIVATE)
         val riderId = prefs.getString("rider_id", null) ?: UUID.randomUUID().toString().take(8).also {
@@ -47,6 +48,15 @@ class MainActivity : ComponentActivity() {
             SquadPingTheme {
                 val uiState by SquadRuntime.uiState(this).collectAsState()
                 val manager = SquadRuntime.getManager(this)
+                var keepScreenOn by rememberSaveable { mutableStateOf(false) }
+
+                LaunchedEffect(uiState.isActive, keepScreenOn) {
+                    if (uiState.isActive && keepScreenOn) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
 
                 if (!uiState.isActive) {
                     JoinSquadScreen(
@@ -66,6 +76,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     SquadCockpitScreen(
                         uiState = uiState,
+                        keepScreenOn = keepScreenOn,
+                        onToggleKeepScreenOn = { keepScreenOn = !keepScreenOn },
                         onPttPress = { manager.startVoiceTransmission(lockMode = false) },
                         onPttRelease = { manager.stopVoiceTransmission(playBeep = true) },
                         onToggleHandsFreeMic = {

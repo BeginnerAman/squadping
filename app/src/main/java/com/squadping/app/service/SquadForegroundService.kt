@@ -7,9 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.squadping.app.MainActivity
 import com.squadping.app.mesh.MeshSquadManager
@@ -61,36 +61,37 @@ class SquadForegroundService : Service() {
         const val EXTRA_SQUAD_CODE = "squad_code"
     }
 
-    private var wakeLock: PowerManager.WakeLock? = null
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureNotificationChannel()
         val squadCode = intent?.getStringExtra(EXTRA_SQUAD_CODE) ?: "SQUAD"
-        startForeground(NOTIFICATION_ID, buildNotification(squadCode))
-        acquireWakeLock()
+        val notification = buildNotification(squadCode)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val fullTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            try {
+                startForeground(NOTIFICATION_ID, notification, fullTypes)
+            } catch (_: SecurityException) {
+                val safeTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                runCatching { startForeground(NOTIFICATION_ID, notification, safeTypes) }
+                    .onFailure { startForeground(NOTIFICATION_ID, notification) }
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
         return START_STICKY
     }
 
-    override fun onDestroy() {
-        releaseWakeLock()
-        super.onDestroy()
-    }
-
-    private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SquadPing::MeshLock").apply {
-            acquire(6 * 60 * 60 * 1000L) // max 6h safety cap per ride session
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Leave foreground mesh active only if squad is currently running; otherwise clean up
+        if (!SquadRuntime.uiState(this).value.isActive) {
+            stopSelf()
         }
-    }
-
-    private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
-        wakeLock = null
+        super.onTaskRemoved(rootIntent)
     }
 
     private fun ensureNotificationChannel() {
