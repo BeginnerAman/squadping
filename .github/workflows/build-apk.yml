@@ -1,0 +1,55 @@
+name: Build SquadPing Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: squadping-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: Publish latest Debug APK release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          cp "$APK_PATH" SquadPing-debug.apk
+          if gh release view latest-debug >/dev/null 2>&1; then
+            gh release upload latest-debug SquadPing-debug.apk --clobber
+          else
+            gh release create latest-debug SquadPing-debug.apk \
+              --title "SquadPing Latest Debug APK" \
+              --notes "Automated cloud build from commit ${{ github.sha }}" \
+              --prerelease
+          fi
