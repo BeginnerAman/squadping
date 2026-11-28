@@ -11,15 +11,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,33 +31,30 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,10 +68,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.SquadChatMessage
 import com.squadping.app.model.SquadMember
@@ -107,6 +108,7 @@ fun SquadCockpitScreen(
     onPttPress: () -> Unit,
     onPttRelease: () -> Unit,
     onToggleHandsFreeMic: () -> Unit,
+    onShareSquadCode: (String) -> Unit,
     onSendSignal: (TacticalSignalType) -> Unit,
     onSendChat: (String) -> Unit,
     onChatTabChanged: (Boolean) -> Unit,
@@ -124,10 +126,13 @@ fun SquadCockpitScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showBeaconOverlay by rememberSaveable { mutableStateOf(false) }
+    var showControlsSheet by rememberSaveable { mutableStateOf(false) }
     var showSosDialog by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
     var chatDraft by rememberSaveable { mutableStateOf("") }
 
+    val density = LocalDensity.current
+    val isKeyboardOpen = WindowInsets.ime.getBottom(density) > 0
     val chatListState = rememberLazyListState()
 
     LaunchedEffect(selectedTab) {
@@ -148,24 +153,26 @@ fun SquadCockpitScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
-                .imePadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            val isCompactHeight = maxHeight < 680.dp
+            val isCompactHeight = maxHeight < 660.dp
 
             Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp)
             ) {
-                // Clean Single-Line Top Header Bar
+                // Clean Spacious Top Header Bar (3 icons max so left labels never truncate)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .size(8.dp)
@@ -178,27 +185,28 @@ fun SquadCockpitScreen(
                                         }
                                     )
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = config?.normalizedCode ?: "SQUAD",
                                 color = SquadColors.TextPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.5.sp,
+                                fontSize = 16.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 color = SquadColors.SurfaceElevated,
+                                border = BorderStroke(1.dp, SquadColors.Border),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
                                     text = "$onlineCount online",
                                     color = if (onlineCount > 0) SquadColors.StatusEmerald else SquadColors.TextMuted,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }
@@ -230,12 +238,13 @@ fun SquadCockpitScreen(
                                 text = "${uiState.selfBatteryPct}%",
                                 color = SquadColors.TextMuted,
                                 fontSize = 11.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TopIconPill(
                             icon = Icons.Rounded.Refresh,
                             description = "Rescan nearby",
@@ -244,25 +253,11 @@ fun SquadCockpitScreen(
                             onClick = onRescan
                         )
                         TopIconPill(
-                            icon = Icons.Rounded.Flare,
-                            description = "Find-Friend Beacon",
-                            active = false,
-                            activeColor = SquadColors.AccentSoft,
-                            onClick = { showBeaconOverlay = true }
-                        )
-                        TopIconPill(
-                            icon = if (uiState.allowIncomingBuzz) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                            description = "Allow Friends to Buzz Me",
-                            active = uiState.allowIncomingBuzz,
-                            activeColor = SquadColors.StatusEmerald,
-                            onClick = onToggleAllowBuzz
-                        )
-                        TopIconPill(
-                            icon = if (keepScreenOn) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                            description = "Keep Screen On",
-                            active = keepScreenOn,
-                            activeColor = SquadColors.WarningAmber,
-                            onClick = onToggleKeepScreenOn
+                            icon = Icons.Rounded.Tune,
+                            description = "Squad Controls",
+                            active = uiState.allowIncomingBuzz || keepScreenOn,
+                            activeColor = SquadColors.PrimaryAccent,
+                            onClick = { showControlsSheet = true }
                         )
                         TopIconPill(
                             icon = Icons.Rounded.PowerSettingsNew,
@@ -274,101 +269,103 @@ fun SquadCockpitScreen(
                     }
                 }
 
-                // Hardware Warning (if Bluetooth or Location toggled off)
-                if (uiState.hardwareWarning != null) {
-                    Surface(
-                        onClick = onOpenSettings,
-                        color = SquadColors.AlertCrimson.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                // Hardware Warning or Speaker/Alert Strip (hidden while typing in chat for clean space)
+                if (!(selectedTab == 1 && isKeyboardOpen)) {
+                    if (uiState.hardwareWarning != null) {
+                        Surface(
+                            onClick = onOpenSettings,
+                            color = SquadColors.AlertCrimson.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Warning,
-                                contentDescription = null,
-                                tint = SquadColors.AlertCrimson,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${uiState.hardwareWarning} (Tap to open settings)",
-                                color = SquadColors.TextPrimary,
-                                fontSize = 11.5.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                } else if (uiState.activeSpeakerName != null) {
-                    Surface(
-                        color = SquadColors.PrimaryAccent.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, SquadColors.PrimaryAccent.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = null,
-                                tint = SquadColors.AccentSoft,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${uiState.activeSpeakerName} is speaking...",
-                                color = SquadColors.TextPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                } else if (uiState.latestAlert != null) {
-                    val alert = uiState.latestAlert
-                    val accent = if (alert.isUrgent) SquadColors.AlertCrimson else SquadColors.WarningAmber
-                    Surface(
-                        color = accent.copy(alpha = 0.13f),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NotificationsActive,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = alert.message,
-                                color = SquadColors.TextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = onClearAlert, modifier = Modifier.size(28.dp)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = accent,
-                                    modifier = Modifier.size(15.dp)
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = SquadColors.AlertCrimson,
+                                    modifier = Modifier.size(16.dp)
                                 )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${uiState.hardwareWarning} (Tap to open settings)",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (uiState.activeSpeakerName != null) {
+                        Surface(
+                            color = SquadColors.PrimaryAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SquadColors.PrimaryAccent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    tint = SquadColors.AccentSoft,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${uiState.activeSpeakerName} is speaking...",
+                                    color = SquadColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else if (uiState.latestAlert != null) {
+                        val alert = uiState.latestAlert
+                        val accent = if (alert.isUrgent) SquadColors.AlertCrimson else SquadColors.WarningAmber
+                        Surface(
+                            color = accent.copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = alert.message,
+                                    color = SquadColors.TextPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = onClearAlert, modifier = Modifier.size(28.dp)) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -404,7 +401,7 @@ fun SquadCockpitScreen(
                 }
 
                 if (selectedTab == 0) {
-                    // TAB 0: SPACIOUS RADAR + PEER CARDS + SINGLE-ROW QUICK PINGS
+                    // TAB 0: RADAR + PEER CARDS + MONOCHROME QUICK SIGNALS + PINNED SOS
                     Surface(
                         color = SquadColors.Surface,
                         border = BorderStroke(1.dp, SquadColors.Border),
@@ -414,6 +411,7 @@ fun SquadCockpitScreen(
                             .weight(1f)
                     ) {
                         SquadRadarCanvas(
+                            squadCode = config?.normalizedCode ?: "SQUAD",
                             selfLat = uiState.selfLat,
                             selfLon = uiState.selfLon,
                             selfHeadingDeg = uiState.selfHeadingDeg,
@@ -448,32 +446,38 @@ fun SquadCockpitScreen(
                         }
                     }
 
-                    // Single-row clean Quick Signals (zero crowding, zero wrapping!)
+                    // Monochrome Signals Strip + Permanently Visible SOS on the right
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val quickSignals = listOf(
-                            TacticalSignalType.QUICK_ONE,
-                            TacticalSignalType.QUICK_TWO,
-                            TacticalSignalType.QUICK_THREE,
-                            TacticalSignalType.QUICK_FOUR
-                        )
-                        quickSignals.forEach { sig ->
-                            QuickSignalPill(
-                                signalType = sig,
-                                mode = mode,
-                                onClick = { onSendSignal(sig) }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val quickSignals = listOf(
+                                TacticalSignalType.QUICK_ONE,
+                                TacticalSignalType.QUICK_TWO,
+                                TacticalSignalType.QUICK_THREE,
+                                TacticalSignalType.QUICK_FOUR
                             )
+                            quickSignals.forEach { sig ->
+                                QuickSignalPill(
+                                    signalType = sig,
+                                    mode = mode,
+                                    onClick = { onSendSignal(sig) }
+                                )
+                            }
                         }
 
                         Surface(
                             onClick = { showSosDialog = true },
-                            color = SquadColors.AlertCrimson.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.6f)),
+                            color = SquadColors.AlertCrimson.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.55f)),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
@@ -492,20 +496,21 @@ fun SquadCockpitScreen(
                                     color = SquadColors.AlertCrimson,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
                 } else {
-                    // TAB 1: VOICE CLIPS (WITH DELETE) + OFFLINE GROUP CHAT (WITH DELETE)
+                    // TAB 1: VOICE CLIPS + OFFLINE GROUP CHAT
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (uiState.voiceClips.isNotEmpty()) {
+                        if (uiState.voiceClips.isNotEmpty() && !isKeyboardOpen) {
                             Text(
                                 text = "Recent Voice Clips",
                                 color = SquadColors.TextMuted,
@@ -623,121 +628,121 @@ fun SquadCockpitScreen(
                     }
                 }
 
-                // Bottom Walkie-Talkie PTT Dock with Live Mic Meter
-                val dockHeight = if (isCompactHeight) 52.dp else 56.dp
-                val animatedMic by animateFloatAsState(
-                    targetValue = if (uiState.isTransmittingVoice) uiState.micLevel.coerceIn(0.08f, 1f) else 0f,
-                    label = "micLevel"
-                )
+                // Bottom Walkie-Talkie PTT Dock (auto-hides cleanly while keyboard is open in Chat)
+                if (!(selectedTab == 1 && isKeyboardOpen)) {
+                    val dockHeight = if (isCompactHeight) 52.dp else 56.dp
+                    val animatedMic by animateFloatAsState(
+                        targetValue = if (uiState.isTransmittingVoice) uiState.micLevel.coerceIn(0.08f, 1f) else 0f,
+                        label = "micLevel"
+                    )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(dockHeight)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (uiState.isTransmittingVoice) SquadColors.AlertCrimson.copy(alpha = 0.25f)
-                                else SquadColors.Platinum
-                            )
-                            .pointerInput(uiState.isVoiceLocked) {
-                                detectTapGestures(
-                                    onPress = {
-                                        if (!uiState.isVoiceLocked) {
-                                            onPttPress()
-                                            tryAwaitRelease()
-                                            onPttRelease()
-                                        } else {
-                                            onToggleHandsFreeMic()
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(dockHeight)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (uiState.isTransmittingVoice) SquadColors.AlertCrimson.copy(alpha = 0.25f)
+                                    else SquadColors.Platinum
+                                )
+                                .pointerInput(uiState.isVoiceLocked) {
+                                    detectTapGestures(
+                                        onPress = {
+                                            if (!uiState.isVoiceLocked) {
+                                                onPttPress()
+                                                tryAwaitRelease()
+                                                onPttRelease()
+                                            } else {
+                                                onToggleHandsFreeMic()
+                                            }
                                         }
-                                    }
+                                    )
+                                }
+                        ) {
+                            if (uiState.isTransmittingVoice) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(animatedMic)
+                                        .background(SquadColors.AlertCrimson.copy(alpha = 0.85f))
                                 )
                             }
-                    ) {
-                        if (uiState.isTransmittingVoice) {
-                            Box(
+
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(animatedMic)
-                                    .background(SquadColors.AlertCrimson.copy(alpha = 0.85f))
-                            )
+                                    .fillMaxSize()
+                                    .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val contentTint = if (uiState.isTransmittingVoice) SquadColors.TextPrimary else SquadColors.Background
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = "Push to Talk",
+                                    tint = contentTint,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = when {
+                                        uiState.isVoiceLocked -> "Mic Locked • Tap to Stop"
+                                        uiState.isTransmittingVoice -> "Speaking..."
+                                        else -> "Hold to Talk"
+                                    },
+                                    color = contentTint,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            onClick = onToggleRadioFx,
+                            color = if (uiState.radioFxEnabled) SquadColors.PrimaryAccent.copy(alpha = 0.16f) else SquadColors.SurfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.radioFxEnabled) SquadColors.PrimaryAccent.copy(alpha = 0.6f) else SquadColors.Border
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.size(dockHeight)
                         ) {
-                            val contentTint = if (uiState.isTransmittingVoice) SquadColors.TextPrimary else SquadColors.Background
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = "Push to Talk",
-                                tint = contentTint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = when {
-                                    uiState.isVoiceLocked -> "Mic Locked • Tap to Stop"
-                                    uiState.isTransmittingVoice -> "Speaking..."
-                                    else -> "Hold to Talk"
-                                },
-                                color = contentTint,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = "Radio FX",
+                                    tint = if (uiState.radioFxEnabled) SquadColors.AccentSoft else SquadColors.TextMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
-                    }
 
-                    // Radio Static FX Toggle
-                    Surface(
-                        onClick = onToggleRadioFx,
-                        color = if (uiState.radioFxEnabled) SquadColors.PrimaryAccent.copy(alpha = 0.16f) else SquadColors.SurfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.radioFxEnabled) SquadColors.PrimaryAccent.copy(alpha = 0.6f) else SquadColors.Border
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.size(dockHeight)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = "Radio FX",
-                                tint = if (uiState.radioFxEnabled) SquadColors.AccentSoft else SquadColors.TextMuted,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    // Hands-Free Mic Lock
-                    Surface(
-                        onClick = onToggleHandsFreeMic,
-                        color = if (uiState.isVoiceLocked) SquadColors.AlertCrimson.copy(alpha = 0.22f) else SquadColors.SurfaceElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.isVoiceLocked) SquadColors.AlertCrimson else SquadColors.Border
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.size(dockHeight)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (uiState.isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                                contentDescription = "Hands-free Mic Lock",
-                                tint = if (uiState.isVoiceLocked) SquadColors.AlertCrimson else SquadColors.TextPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        Surface(
+                            onClick = onToggleHandsFreeMic,
+                            color = if (uiState.isVoiceLocked) SquadColors.AlertCrimson.copy(alpha = 0.22f) else SquadColors.SurfaceElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (uiState.isVoiceLocked) SquadColors.AlertCrimson else SquadColors.Border
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.size(dockHeight)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (uiState.isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                    contentDescription = "Hands-free Mic Lock",
+                                    tint = if (uiState.isVoiceLocked) SquadColors.AlertCrimson else SquadColors.TextPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -754,91 +759,336 @@ fun SquadCockpitScreen(
             )
         }
 
-        // Delete Message / Clip Confirmation Dialog
-        pendingDelete?.let { target ->
-            AlertDialog(
-                onDismissRequest = { pendingDelete = null },
-                containerColor = SquadColors.Surface,
-                title = {
-                    Text(
-                        text = "Delete ${target.label}?",
-                        color = SquadColors.TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Remove it only on this phone, or unsend it for everyone in your squad.",
-                        color = SquadColors.TextMuted,
-                        fontSize = 13.sp
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            onDeleteItem(target.id, target.kind, true)
-                            pendingDelete = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SquadColors.AlertCrimson)
+        // Sleek Controls & Privacy Dialog
+        if (showControlsSheet && config != null) {
+            Dialog(onDismissRequest = { showControlsSheet = false }) {
+                Surface(
+                    color = SquadColors.Surface,
+                    border = BorderStroke(1.dp, SquadColors.Border),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Text("Delete for Everyone", color = SquadColors.TextPrimary, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Squad Controls",
+                                color = SquadColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            IconButton(
+                                onClick = { showControlsSheet = false },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Close",
+                                    tint = SquadColors.TextMuted
+                                )
+                            }
+                        }
+
+                        ControlToggleRow(
+                            title = "Allow Friends to Buzz Me",
+                            subtitle = "Off by default. Lets squad vibrate your phone when finding you.",
+                            checked = uiState.allowIncomingBuzz,
+                            onCheckedChange = { onToggleAllowBuzz() }
+                        )
+
+                        ControlToggleRow(
+                            title = "Keep Screen Always On",
+                            subtitle = "Handy on bike mounts; keep off to save battery in pocket.",
+                            checked = keepScreenOn,
+                            onCheckedChange = { onToggleKeepScreenOn() }
+                        )
+
+                        ControlToggleRow(
+                            title = "Walkie Radio Click Sound",
+                            subtitle = "Play radio static click and roger beep.",
+                            checked = uiState.radioFxEnabled,
+                            onCheckedChange = { onToggleRadioFx() }
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    showControlsSheet = false
+                                    showBeaconOverlay = true
+                                },
+                                color = SquadColors.SurfaceElevated,
+                                border = BorderStroke(1.dp, SquadColors.Border),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Flare,
+                                        contentDescription = null,
+                                        tint = SquadColors.AccentSoft,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Screen Beacon",
+                                        color = SquadColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    showControlsSheet = false
+                                    onShareSquadCode(config.normalizedCode)
+                                },
+                                color = SquadColors.SurfaceElevated,
+                                border = BorderStroke(1.dp, SquadColors.Border),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = null,
+                                        tint = SquadColors.TextPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Invite Friends",
+                                        color = SquadColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
-                },
-                dismissButton = {
-                    Row {
-                        TextButton(
+                }
+            }
+        }
+
+        // Clean Stacked Delete Action Sheet (replaces misaligned AlertDialog)
+        pendingDelete?.let { target ->
+            Dialog(onDismissRequest = { pendingDelete = null }) {
+                Surface(
+                    color = SquadColors.Surface,
+                    border = BorderStroke(1.dp, SquadColors.Border),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Delete ${target.label}?",
+                            color = SquadColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Choose whether to remove it only on your phone or unsend it for everyone.",
+                            color = SquadColors.TextMuted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Surface(
+                            onClick = {
+                                onDeleteItem(target.id, target.kind, true)
+                                pendingDelete = null
+                            },
+                            color = SquadColors.AlertCrimson.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, SquadColors.AlertCrimson.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Delete for Everyone",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        Surface(
                             onClick = {
                                 onDeleteItem(target.id, target.kind, false)
                                 pendingDelete = null
-                            }
+                            },
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
                         ) {
-                            Text("Delete for Me", color = SquadColors.AccentSoft)
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Delete for Me",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
-                        TextButton(onClick = { pendingDelete = null }) {
-                            Text("Cancel", color = SquadColors.TextMuted)
+
+                        Surface(
+                            onClick = { pendingDelete = null },
+                            color = Color.Transparent,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Cancel",
+                                    color = SquadColors.TextMuted,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                     }
                 }
-            )
+            }
         }
 
-        // Safe SOS Confirmation Dialog
+        // Clean Stacked SOS Confirmation Dialog
         if (showSosDialog) {
-            AlertDialog(
-                onDismissRequest = { showSosDialog = false },
-                containerColor = SquadColors.Surface,
-                title = {
-                    Text(
-                        text = "Send Emergency SOS?",
-                        color = SquadColors.TextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                text = {
-                    Text(
-                        text = "This triggers an urgent alert for everyone connected in your squad.",
-                        color = SquadColors.TextMuted,
-                        fontSize = 13.sp
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showSosDialog = false
-                            onSendSignal(TacticalSignalType.SOS_EMERGENCY)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = SquadColors.AlertCrimson)
+            Dialog(onDismissRequest = { showSosDialog = false }) {
+                Surface(
+                    color = SquadColors.Surface,
+                    border = BorderStroke(1.dp, SquadColors.Border),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Send SOS", color = SquadColors.TextPrimary, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showSosDialog = false }) {
-                        Text("Cancel", color = SquadColors.TextMuted)
+                        Text(
+                            text = "Send Emergency SOS?",
+                            color = SquadColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "This plays an urgent chime and alert banner for everyone in your squad.",
+                            color = SquadColors.TextMuted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Surface(
+                            onClick = {
+                                showSosDialog = false
+                                onSendSignal(TacticalSignalType.SOS_EMERGENCY)
+                            },
+                            color = SquadColors.AlertCrimson,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Trigger SOS Alert",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { showSosDialog = false },
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "Cancel",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                color = SquadColors.TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = SquadColors.TextMuted,
+                fontSize = 11.sp,
+                lineHeight = 15.sp
             )
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = { onCheckedChange() },
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = SquadColors.Background,
+                checkedTrackColor = SquadColors.PrimaryAccent
+            )
+        )
     }
 }
 
@@ -858,14 +1108,14 @@ private fun TopIconPill(
             if (active) activeColor.copy(alpha = 0.55f) else SquadColors.Border
         ),
         shape = RoundedCornerShape(10.dp),
-        modifier = Modifier.size(34.dp)
+        modifier = Modifier.size(36.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = description,
                 tint = if (active) activeColor else SquadColors.TextMuted,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -932,7 +1182,7 @@ private fun QuickSignalPill(
             Icon(
                 imageVector = SquadIcons.forSignal(signalType, mode),
                 contentDescription = null,
-                tint = if (signalType.isUrgent) SquadColors.WarningAmber else SquadColors.AccentSoft,
+                tint = SquadColors.TextMuted,
                 modifier = Modifier.size(15.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -941,7 +1191,8 @@ private fun QuickSignalPill(
                 color = SquadColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -1017,7 +1268,7 @@ private fun VoiceClipCard(
     val secText = "%.1fs".format(clip.durationMs / 1000.0)
     Surface(
         onClick = onTogglePlay,
-        color = if (isPlaying) SquadColors.PrimaryAccent.copy(alpha = 0.16f) else SquadColors.Surface,
+        color = if (isPlaying) SquadColors.PrimaryAccent.copy(alpha = 0.2f) else SquadColors.SurfaceElevated,
         border = BorderStroke(
             1.dp,
             if (isPlaying) SquadColors.PrimaryAccent else SquadColors.Border
@@ -1077,45 +1328,53 @@ private fun ChatBubble(
         horizontalAlignment = if (msg.isMine) Alignment.End else Alignment.Start
     ) {
         Surface(
-            color = if (msg.isMine) SquadColors.PrimaryAccent.copy(alpha = 0.16f) else SquadColors.SurfaceElevated,
+            color = if (msg.isMine) Color(0xFF1C2A40) else Color(0xFF171F2C),
             border = BorderStroke(
                 1.dp,
-                if (msg.isMine) SquadColors.PrimaryAccent.copy(alpha = 0.45f) else SquadColors.Border
+                if (msg.isMine) Color(0xFF31486D) else SquadColors.Border
             ),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 10.dp, end = if (msg.isMine) 4.dp else 10.dp, top = 7.dp, bottom = 7.dp)
+                modifier = Modifier
+                    .pointerInput(msg.id, msg.isMine) {
+                        if (msg.isMine) {
+                            detectTapGestures(onLongPress = { onRequestDelete() })
+                        }
+                    }
+                    .padding(start = 12.dp, end = if (msg.isMine) 6.dp else 12.dp, top = 8.dp, bottom = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f, fill = false)) {
                     if (!msg.isMine) {
                         Text(
                             text = msg.senderName,
                             color = SquadColors.AccentSoft,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                        Spacer(modifier = Modifier.height(2.dp))
                     }
                     Text(
                         text = msg.text,
                         color = SquadColors.TextPrimary,
-                        fontSize = 13.sp
+                        fontSize = 13.5.sp
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = if (msg.hops > 1) "$timeText • ${msg.hops} hops" else timeText,
                         color = SquadColors.TextMuted,
-                        fontSize = 9.5.sp
+                        fontSize = 10.sp
                     )
                 }
                 if (msg.isMine) {
                     Spacer(modifier = Modifier.width(6.dp))
-                    IconButton(onClick = onRequestDelete, modifier = Modifier.size(24.dp)) {
+                    IconButton(onClick = onRequestDelete, modifier = Modifier.size(26.dp)) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = "Delete message",
                             tint = SquadColors.TextMuted,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }

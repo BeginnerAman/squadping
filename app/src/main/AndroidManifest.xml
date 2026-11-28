@@ -49,6 +49,7 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.SquadPing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

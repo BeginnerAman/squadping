@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,6 +68,7 @@ import kotlin.math.sin
  */
 @Composable
 fun SquadRadarCanvas(
+    squadCode: String,
     selfLat: Double?,
     selfLon: Double?,
     selfHeadingDeg: Float,
@@ -119,7 +119,6 @@ fun SquadRadarCanvas(
     val cardinalTextPx = with(density) { 11.sp.toPx() }
     val memberTextPx = with(density) { 11.5.sp.toPx() }
     val subTextPx = with(density) { 9.5.sp.toPx() }
-    val rangeTextPx = with(density) { 9.5.sp.toPx() }
 
     val cardinalOffsetPx = with(density) { 14.dp.toPx() }
     val outerMarginPx = with(density) { 26.dp.toPx() }
@@ -158,14 +157,6 @@ fun SquadRadarCanvas(
             isAntiAlias = true
         }
     }
-    val rangePaint = remember(rangeTextPx) {
-        android.graphics.Paint().apply {
-            color = android.graphics.Color.parseColor("#5C687D")
-            textSize = rangeTextPx
-            textAlign = android.graphics.Paint.Align.LEFT
-            isAntiAlias = true
-        }
-    }
 
     val arrowPath = remember { Path() }
     val cardinals = remember { listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0) }
@@ -181,6 +172,7 @@ fun SquadRadarCanvas(
     }
     val maxRadarMeters = GeoRadarMath.computeAutoRadarMaxMeters(memberDistances, maxGapMeters)
     val nowMs = System.currentTimeMillis()
+    val hasConnectedPeers = members.any { it.isConnected }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(
@@ -245,13 +237,6 @@ fun SquadRadarCanvas(
                 start = Offset(center.x, center.y - radius),
                 end = Offset(center.x, center.y + radius),
                 strokeWidth = ringStrokeInnerPx
-            )
-
-            drawContext.canvas.nativeCanvas.drawText(
-                GeoRadarMath.formatDistance(maxRadarMeters),
-                center.x + (radius * 0.69f),
-                center.y - (rangeTextPx * 0.45f),
-                rangePaint
             )
 
             cardinals.forEach { (label, deg) ->
@@ -364,22 +349,46 @@ fun SquadRadarCanvas(
             }
         }
 
-        if (members.any { it.isConnected && it.latitude != null }) {
-            Surface(
-                color = SquadColors.SurfaceElevated.copy(alpha = 0.86f),
-                border = BorderStroke(1.dp, SquadColors.Border),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = "Tap a friend to track",
-                    color = SquadColors.TextMuted,
-                    fontSize = 10.5.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-            }
+        // Top-right Clear Scale Chip (never mistaken for a detected phone)
+        Surface(
+            color = SquadColors.SurfaceElevated.copy(alpha = 0.86f),
+            border = BorderStroke(1.dp, SquadColors.Border),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+        ) {
+            Text(
+                text = "Radius ${GeoRadarMath.formatDistance(maxRadarMeters)}",
+                color = SquadColors.TextMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            )
+        }
+
+        // Bottom caption: either waiting message or tap-to-track hint
+        Surface(
+            color = SquadColors.SurfaceElevated.copy(alpha = 0.86f),
+            border = BorderStroke(1.dp, SquadColors.Border),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp)
+        ) {
+            Text(
+                text = if (hasConnectedPeers) {
+                    "Tap any friend dot to lock on & track"
+                } else {
+                    "Waiting for friends with code $squadCode"
+                },
+                color = SquadColors.TextMuted,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
         }
     }
 }
@@ -449,7 +458,6 @@ private fun PrecisionLockOnCompass(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Lock-On Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -499,7 +507,6 @@ private fun PrecisionLockOnCompass(
             }
         }
 
-        // Precision Direction Dial
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -569,7 +576,6 @@ private fun PrecisionLockOnCompass(
             }
         }
 
-        // Distance Readout & Safe Opt-In Buzz Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

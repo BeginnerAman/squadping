@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
                                 manager.startVoiceTransmission(lockMode = true)
                             }
                         },
+                        onShareSquadCode = { code -> shareSquadInvite(code) },
                         onSendSignal = { sig -> SquadRuntime.sendSignal(this, sig) },
                         onSendChat = { text -> SquadRuntime.sendChat(this, text) },
                         onChatTabChanged = { visible -> manager.setChatTabVisible(visible) },
