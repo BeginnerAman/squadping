@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -101,7 +103,11 @@ fun SquadCockpitScreen(
     keepScreenOn: Boolean,
     onToggleKeepScreenOn: () -> Unit,
     onToggleRadioFx: () -> Unit,
+    onToggleVoiceMute: () -> Unit,
     onToggleAllowBuzz: () -> Unit,
+    onPinCurrentSpot: () -> Unit,
+    onToggleTrackPin: () -> Unit,
+    onClearPinnedSpot: () -> Unit,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit,
     onSelectTrackedMember: (String?) -> Unit,
@@ -140,6 +146,7 @@ fun SquadCockpitScreen(
             pendingDelete != null -> pendingDelete = null
             showSosDialog -> showSosDialog = false
             showExitDialog -> showExitDialog = false
+            uiState.isTrackingPin -> onToggleTrackPin()
             uiState.trackedMemberId != null -> onSelectTrackedMember(null)
             selectedTab == 1 -> selectedTab = 0
             else -> showExitDialog = true
@@ -256,6 +263,15 @@ fun SquadCockpitScreen(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            if (uiState.isVoiceMuted) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.VolumeOff,
+                                    contentDescription = "Incoming voice muted",
+                                    tint = SquadColors.WarningAmber,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                         }
                     }
 
@@ -270,7 +286,7 @@ fun SquadCockpitScreen(
                         TopIconPill(
                             icon = Icons.Rounded.Tune,
                             description = "Squad Controls",
-                            active = uiState.allowIncomingBuzz || keepScreenOn,
+                            active = uiState.allowIncomingBuzz || keepScreenOn || uiState.isVoiceMuted || uiState.savedPin != null,
                             activeColor = SquadColors.PrimaryAccent,
                             onClick = { showControlsSheet = true }
                         )
@@ -373,6 +389,27 @@ fun SquadCockpitScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (alert.isSos && alert.senderId.isNotEmpty()) {
+                                    Surface(
+                                        onClick = {
+                                            selectedTab = 0
+                                            onSelectTrackedMember(alert.senderId)
+                                            onClearAlert()
+                                        },
+                                        color = SquadColors.AlertCrimson,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Locate",
+                                            color = SquadColors.TextPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = onClearAlert, modifier = Modifier.size(28.dp)) {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
@@ -398,7 +435,7 @@ fun SquadCockpitScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         SegmentTab(
-                            title = if (uiState.trackedMemberId != null) "Radar (Locked)" else "Live Radar",
+                            title = if (uiState.trackedMemberId != null || uiState.isTrackingPin) "Radar (Locked)" else "Live Radar",
                             hasDot = false,
                             selected = selectedTab == 0,
                             onClick = { selectedTab = 0 },
@@ -435,7 +472,10 @@ fun SquadCockpitScreen(
                             showSpeedMetrics = mode.showSpeedMetrics,
                             members = memberList,
                             trackedMemberId = uiState.trackedMemberId,
+                            savedPin = uiState.savedPin,
+                            isTrackingPin = uiState.isTrackingPin,
                             onSelectTrackedMember = onSelectTrackedMember,
+                            onToggleTrackPin = onToggleTrackPin,
                             onBuzzMember = onBuzzMember,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -830,6 +870,108 @@ fun SquadCockpitScreen(
                             checked = uiState.radioFxEnabled,
                             onCheckedChange = { onToggleRadioFx() }
                         )
+
+                        ControlToggleRow(
+                            title = "Mute Incoming Voice",
+                            subtitle = "Silence live speaker; voice clips still save for later.",
+                            checked = uiState.isVoiceMuted,
+                            onCheckedChange = { onToggleVoiceMute() }
+                        )
+
+                        // Offline Parked Bike / Gate / Camp Spot Pin
+                        if (uiState.savedPin == null) {
+                            Surface(
+                                onClick = {
+                                    onPinCurrentSpot()
+                                    showControlsSheet = false
+                                },
+                                color = SquadColors.SurfaceElevated,
+                                border = BorderStroke(1.dp, SquadColors.Border),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PinDrop,
+                                        contentDescription = null,
+                                        tint = SquadColors.WarningAmber,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Pin Current Spot (Bike / Gate / Camp)",
+                                        color = SquadColors.TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    onClick = {
+                                        showControlsSheet = false
+                                        selectedTab = 0
+                                        if (!uiState.isTrackingPin) onToggleTrackPin()
+                                    },
+                                    color = SquadColors.WarningAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, SquadColors.WarningAmber.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(46.dp)
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PinDrop,
+                                            contentDescription = null,
+                                            tint = SquadColors.WarningAmber,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Find Pinned Spot",
+                                            color = SquadColors.TextPrimary,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    onClick = onClearPinnedSpot,
+                                    color = SquadColors.SurfaceElevated,
+                                    border = BorderStroke(1.dp, SquadColors.Border),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(46.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    ) {
+                                        Text(
+                                            text = "Clear Pin",
+                                            color = SquadColors.TextMuted,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

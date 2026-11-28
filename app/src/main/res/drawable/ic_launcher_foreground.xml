@@ -6,17 +6,17 @@
     <path
         android:fillColor="#00000000"
         android:pathData="M54,54m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0"
-        android:strokeWidth="2.2"
-        android:strokeColor="#232D3F" />
+        android:strokeWidth="2.4"
+        android:strokeColor="#2A3950" />
     <path
         android:fillColor="#00000000"
         android:pathData="M54,54m-18,0a18,18 0,1 1,36 0a18,18 0,1 1,-36 0"
-        android:strokeWidth="2.4"
+        android:strokeWidth="2.8"
         android:strokeColor="#4C8DFF" />
     <path
         android:fillColor="#F3F6FA"
-        android:pathData="M54,54m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+        android:pathData="M54,54m-6.5,0a6.5,6.5 0,1 1,13 0a6.5,6.5 0,1 1,-13 0" />
     <path
         android:fillColor="#2EC47A"
-        android:pathData="M71,37m-4.5,0a4.5,4.5 0,1 1,9 0a4.5,4.5 0,1 1,-9 0" />
+        android:pathData="M71.5,36.5m-4.8,0a4.8,4.8 0,1 1,9.6 0a4.8,4.8 0,1 1,-9.6 0" />
 </vector>

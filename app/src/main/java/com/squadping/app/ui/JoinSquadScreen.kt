@@ -2,6 +2,7 @@ package com.squadping.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,9 +32,10 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.TrackChanges
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.ui.res.painterResource
+import com.squadping.app.R
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -128,19 +130,18 @@ fun JoinSquadScreen(
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
                 Surface(
-                    color = SquadColors.PrimaryAccent.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, SquadColors.PrimaryAccent.copy(alpha = 0.35f)),
+                    color = SquadColors.Surface,
+                    border = BorderStroke(1.dp, SquadColors.Border),
                     shape = RoundedCornerShape(13.dp),
                     modifier = Modifier.size(42.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.TrackChanges,
-                            contentDescription = "SquadPing Logo",
-                            tint = SquadColors.AccentSoft,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_squadping_logo),
+                        contentDescription = "SquadPing Logo",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(4.dp)
+                    )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {

@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.squadping.app.model.ProximityTier
+import com.squadping.app.model.SavedSpotPin
 import com.squadping.app.model.SquadMember
 import com.squadping.app.ui.theme.SquadColors
 import com.squadping.app.util.GeoRadarMath
@@ -63,8 +64,8 @@ import kotlin.math.sin
 
 /**
  * Dual-mode density-independent tactical radar & Apple-style Precision Finder.
- * - Overview Mode: Auto-zooming squad compass; tap any friend dot to lock onto them.
- * - Lock-On Mode: Rotating precision arrow, proximity ring, indoor BLE fallback, and opt-in Buzz.
+ * - Overview Mode: Auto-zooming squad compass with optional Saved Spot Pin; tap any friend or pin to track.
+ * - Lock-On Mode: Rotating precision arrow toward tracked friend or saved parked/gate spot.
  */
 @Composable
 fun SquadRadarCanvas(
@@ -77,14 +78,45 @@ fun SquadRadarCanvas(
     showSpeedMetrics: Boolean,
     members: List<SquadMember>,
     trackedMemberId: String?,
+    savedPin: SavedSpotPin?,
+    isTrackingPin: Boolean,
     onSelectTrackedMember: (String?) -> Unit,
+    onToggleTrackPin: () -> Unit,
     onBuzzMember: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (isTrackingPin && savedPin != null) {
+        PrecisionLockOnCompass(
+            targetName = savedPin.label,
+            targetLat = savedPin.latitude,
+            targetLon = savedPin.longitude,
+            bleRssiDbm = null,
+            bleFresh = false,
+            isConnected = true,
+            allowBuzz = false,
+            isPinTarget = true,
+            selfLat = selfLat,
+            selfLon = selfLon,
+            selfHeadingDeg = selfHeadingDeg,
+            onUnlock = onToggleTrackPin,
+            onBuzzMember = {},
+            modifier = modifier
+        )
+        return
+    }
+
     val trackedMember = members.firstOrNull { it.riderId == trackedMemberId }
     if (trackedMember != null) {
+        val bleFresh = (System.currentTimeMillis() - trackedMember.bleLastSeenMs) < 6_000L
         PrecisionLockOnCompass(
-            target = trackedMember,
+            targetName = trackedMember.callsign,
+            targetLat = trackedMember.latitude,
+            targetLon = trackedMember.longitude,
+            bleRssiDbm = trackedMember.bleRssiDbm,
+            bleFresh = bleFresh,
+            isConnected = trackedMember.isConnected,
+            allowBuzz = trackedMember.allowBuzz,
+            isPinTarget = false,
             selfLat = selfLat,
             selfLon = selfLon,
             selfHeadingDeg = selfHeadingDeg,
@@ -126,6 +158,7 @@ fun SquadRadarCanvas(
     val ringStrokeInnerPx = with(density) { 0.9.dp.toPx() }
     val dotRadiusPx = with(density) { 6.dp.toPx() }
     val dotInnerPx = with(density) { 2.2.dp.toPx() }
+    val pinRadiusPx = with(density) { 7.dp.toPx() }
     val arrowSizePx = with(density) { 8.dp.toPx() }
     val labelTopOffsetPx = with(density) { 11.dp.toPx() }
     val labelBottomOffsetPx = with(density) { 16.dp.toPx() }
@@ -149,6 +182,15 @@ fun SquadRadarCanvas(
             isFakeBoldText = true
         }
     }
+    val pinPaint = remember(memberTextPx) {
+        android.graphics.Paint().apply {
+            color = android.graphics.Color.parseColor("#E5A93B")
+            textSize = memberTextPx
+            textAlign = android.graphics.Paint.Align.CENTER
+            isAntiAlias = true
+            isFakeBoldText = true
+        }
+    }
     val subPaint = remember(subTextPx) {
         android.graphics.Paint().apply {
             color = android.graphics.Color.parseColor("#8D99AE")
@@ -159,18 +201,26 @@ fun SquadRadarCanvas(
     }
 
     val arrowPath = remember { Path() }
+    val diamondPath = remember { Path() }
     val cardinals = remember { listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0) }
     var dotPositions by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
+    var pinOffset by remember { mutableStateOf<Offset?>(null) }
 
-    val memberDistances = remember(selfLat, selfLon, members) {
+    val allDistances = remember(selfLat, selfLon, members, savedPin) {
         if (selfLat == null || selfLon == null) emptyList()
-        else members.mapNotNull { m ->
-            val mLat = m.latitude ?: return@mapNotNull null
-            val mLon = m.longitude ?: return@mapNotNull null
-            GeoRadarMath.distanceMeters(selfLat, selfLon, mLat, mLon)
+        else {
+            val d = members.mapNotNull { m ->
+                val mLat = m.latitude ?: return@mapNotNull null
+                val mLon = m.longitude ?: return@mapNotNull null
+                GeoRadarMath.distanceMeters(selfLat, selfLon, mLat, mLon)
+            }.toMutableList()
+            if (savedPin != null) {
+                d += GeoRadarMath.distanceMeters(selfLat, selfLon, savedPin.latitude, savedPin.longitude)
+            }
+            d
         }
     }
-    val maxRadarMeters = GeoRadarMath.computeAutoRadarMaxMeters(memberDistances, maxGapMeters)
+    val maxRadarMeters = GeoRadarMath.computeAutoRadarMaxMeters(allDistances, maxGapMeters)
     val nowMs = System.currentTimeMillis()
     val hasConnectedPeers = members.any { it.isConnected }
 
@@ -178,8 +228,14 @@ fun SquadRadarCanvas(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(dotPositions) {
+                .pointerInput(dotPositions, pinOffset) {
                     detectTapGestures { tap ->
+                        pinOffset?.let { pPos ->
+                            if (hypot(tap.x - pPos.x, tap.y - pPos.y) <= hitRadiusPx) {
+                                onToggleTrackPin()
+                                return@detectTapGestures
+                            }
+                        }
                         val hit = dotPositions.minByOrNull { (_, pos) ->
                             hypot(tap.x - pos.x, tap.y - pos.y)
                         }
@@ -255,6 +311,42 @@ fun SquadRadarCanvas(
             arrowPath.close()
             drawPath(arrowPath, color = SquadColors.Platinum)
 
+            // Draw Offline Saved Spot Pin if present
+            if (selfLat != null && selfLon != null && savedPin != null) {
+                val dist = GeoRadarMath.distanceMeters(selfLat, selfLon, savedPin.latitude, savedPin.longitude)
+                val bearing = GeoRadarMath.bearingDegrees(selfLat, selfLon, savedPin.latitude, savedPin.longitude)
+                val relDeg = GeoRadarMath.relativeAngleDegrees(bearing, selfHeadingDeg.toDouble())
+                val normDist = (dist / maxRadarMeters).coerceIn(0.08, 0.90)
+                val rad = Math.toRadians(relDeg - 90.0)
+                val px = center.x + (radius * normDist * cos(rad)).toFloat()
+                val py = center.y + (radius * normDist * sin(rad)).toFloat()
+                pinOffset = Offset(px, py)
+
+                diamondPath.reset()
+                diamondPath.moveTo(px, py - pinRadiusPx)
+                diamondPath.lineTo(px + pinRadiusPx, py)
+                diamondPath.lineTo(px, py + pinRadiusPx)
+                diamondPath.lineTo(px - pinRadiusPx, py)
+                diamondPath.close()
+                drawPath(diamondPath, color = SquadColors.WarningAmber)
+
+                drawContext.canvas.nativeCanvas.drawText(
+                    savedPin.label.take(10),
+                    px,
+                    py - labelTopOffsetPx,
+                    pinPaint
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    GeoRadarMath.formatDistance(dist),
+                    px,
+                    py + labelBottomOffsetPx,
+                    subPaint
+                )
+            } else {
+                pinOffset = null
+            }
+
+            // Draw Squad Member Dots
             val computedDots = mutableListOf<Pair<String, Offset>>()
             if (selfLat != null && selfLon != null) {
                 members.forEach { member ->
@@ -349,7 +441,7 @@ fun SquadRadarCanvas(
             }
         }
 
-        // Top-right Clear Scale Chip (never mistaken for a detected phone)
+        // Top-right Clear Scale Chip
         Surface(
             color = SquadColors.SurfaceElevated.copy(alpha = 0.86f),
             border = BorderStroke(1.dp, SquadColors.Border),
@@ -368,7 +460,7 @@ fun SquadRadarCanvas(
             )
         }
 
-        // Bottom caption: either waiting message or tap-to-track hint
+        // Bottom caption
         Surface(
             color = SquadColors.SurfaceElevated.copy(alpha = 0.86f),
             border = BorderStroke(1.dp, SquadColors.Border),
@@ -378,10 +470,9 @@ fun SquadRadarCanvas(
                 .padding(bottom = 10.dp)
         ) {
             Text(
-                text = if (hasConnectedPeers) {
-                    "Tap any friend dot to lock on & track"
-                } else {
-                    "Waiting for friends with code $squadCode"
+                text = when {
+                    hasConnectedPeers || savedPin != null -> "Tap any dot or pin to lock on & track"
+                    else -> "Waiting for friends with code $squadCode"
                 },
                 color = SquadColors.TextMuted,
                 fontSize = 10.5.sp,
@@ -395,7 +486,14 @@ fun SquadRadarCanvas(
 
 @Composable
 private fun PrecisionLockOnCompass(
-    target: SquadMember,
+    targetName: String,
+    targetLat: Double?,
+    targetLon: Double?,
+    bleRssiDbm: Int?,
+    bleFresh: Boolean,
+    isConnected: Boolean,
+    allowBuzz: Boolean,
+    isPinTarget: Boolean,
     selfLat: Double?,
     selfLon: Double?,
     selfHeadingDeg: Float,
@@ -403,31 +501,30 @@ private fun PrecisionLockOnCompass(
     onBuzzMember: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val nowMs = System.currentTimeMillis()
-    val hasGpsPair = selfLat != null && selfLon != null && target.latitude != null && target.longitude != null
+    val hasGpsPair = selfLat != null && selfLon != null && targetLat != null && targetLon != null
     val gpsDist = if (hasGpsPair) {
-        GeoRadarMath.distanceMeters(selfLat!!, selfLon!!, target.latitude!!, target.longitude!!)
+        GeoRadarMath.distanceMeters(selfLat!!, selfLon!!, targetLat!!, targetLon!!)
     } else null
 
     val bearing = if (hasGpsPair) {
-        GeoRadarMath.bearingDegrees(selfLat!!, selfLon!!, target.latitude!!, target.longitude!!)
+        GeoRadarMath.bearingDegrees(selfLat!!, selfLon!!, targetLat!!, targetLon!!)
     } else null
     val relAngle = if (bearing != null) {
         GeoRadarMath.relativeAngleDegrees(bearing, selfHeadingDeg.toDouble()).toFloat()
     } else 0f
 
-    val bleFresh = (nowMs - target.bleLastSeenMs) < 6_000L
-    val tier = GeoRadarMath.resolveProximityTier(gpsDist, target.bleRssiDbm, bleFresh)
-    val bleDist = if (bleFresh && target.bleRssiDbm != null) {
-        GeoRadarMath.estimateBleDistanceMeters(target.bleRssiDbm)
+    val tier = GeoRadarMath.resolveProximityTier(gpsDist, bleRssiDbm, bleFresh)
+    val bleDist = if (bleFresh && bleRssiDbm != null) {
+        GeoRadarMath.estimateBleDistanceMeters(bleRssiDbm)
     } else null
 
     val targetColor by animateColorAsState(
-        targetValue = when (tier) {
-            ProximityTier.ARRIVED -> SquadColors.StatusEmerald
-            ProximityTier.CLOSE -> SquadColors.StatusEmerald
-            ProximityTier.APPROACHING -> SquadColors.WarningAmber
-            ProximityTier.FAR -> SquadColors.PrimaryAccent
+        targetValue = when {
+            isPinTarget && tier != ProximityTier.ARRIVED -> SquadColors.WarningAmber
+            tier == ProximityTier.ARRIVED -> SquadColors.StatusEmerald
+            tier == ProximityTier.CLOSE -> SquadColors.StatusEmerald
+            tier == ProximityTier.APPROACHING -> SquadColors.WarningAmber
+            else -> SquadColors.PrimaryAccent
         },
         animationSpec = tween(durationMillis = 400),
         label = "precisionColor"
@@ -445,7 +542,7 @@ private fun PrecisionLockOnCompass(
     }
 
     val statusSubtitle = when (tier) {
-        ProximityTier.ARRIVED -> "Right nearby — look around"
+        ProximityTier.ARRIVED -> if (isPinTarget) "Reached your pinned spot" else "Right nearby — look around"
         ProximityTier.CLOSE -> "Very close — almost there"
         ProximityTier.APPROACHING -> "Getting closer"
         ProximityTier.FAR -> if (bearing != null) "Follow direction arrow" else "Connected on mesh"
@@ -465,7 +562,7 @@ private fun PrecisionLockOnCompass(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "TRACKING ${target.callsign.uppercase()}",
+                    text = if (isPinTarget) "RETURNING TO ${targetName.uppercase()}" else "TRACKING ${targetName.uppercase()}",
                     color = targetColor,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -475,6 +572,7 @@ private fun PrecisionLockOnCompass(
                 )
                 Text(
                     text = when {
+                        isPinTarget -> "Offline saved waypoint"
                         bleFresh && gpsDist != null -> "GPS + Bluetooth signal active"
                         bleFresh -> "Bluetooth proximity active"
                         else -> "GPS compass active"
@@ -599,41 +697,43 @@ private fun PrecisionLockOnCompass(
                 )
             }
 
-            Surface(
-                onClick = { if (target.allowBuzz && target.isConnected) onBuzzMember() },
-                color = if (target.allowBuzz && target.isConnected) {
-                    SquadColors.PrimaryAccent.copy(alpha = 0.16f)
-                } else {
-                    SquadColors.SurfaceElevated
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (target.allowBuzz && target.isConnected) {
-                        SquadColors.PrimaryAccent.copy(alpha = 0.6f)
+            if (!isPinTarget) {
+                Surface(
+                    onClick = { if (allowBuzz && isConnected) onBuzzMember() },
+                    color = if (allowBuzz && isConnected) {
+                        SquadColors.PrimaryAccent.copy(alpha = 0.16f)
                     } else {
-                        SquadColors.Border
-                    }
-                ),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        SquadColors.SurfaceElevated
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (allowBuzz && isConnected) {
+                            SquadColors.PrimaryAccent.copy(alpha = 0.6f)
+                        } else {
+                            SquadColors.Border
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Icon(
-                        imageVector = if (target.allowBuzz) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                        contentDescription = null,
-                        tint = if (target.allowBuzz && target.isConnected) SquadColors.AccentSoft else SquadColors.TextMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (target.allowBuzz) "Buzz Friend" else "Buzz Off",
-                        color = if (target.allowBuzz && target.isConnected) SquadColors.TextPrimary else SquadColors.TextMuted,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (allowBuzz) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                            contentDescription = null,
+                            tint = if (allowBuzz && isConnected) SquadColors.AccentSoft else SquadColors.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (allowBuzz) "Buzz Friend" else "Buzz Off",
+                            color = if (allowBuzz && isConnected) SquadColors.TextPrimary else SquadColors.TextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }

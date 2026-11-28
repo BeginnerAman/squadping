@@ -1,12 +1,11 @@
 # SquadPing
 
-Zero-Network Walkie-Talkie, Offline Group Chat, and Responsive Live Radar for Friends, Crowds, Train Travel, and Riders.
+Zero-Network Walkie-Talkie, Offline Group Chat, and Precision Radar for Friends, Crowds, Travel, and Riders.
 
-## Features
+## Highlights
 - **4 Universal Modes**: Friends / Hangout, Crowd / Event, Travel / Train, and Ride & Trek.
-- **Offline P2P Mesh (`P2P_CLUSTER`)**: Connects nearby phones via Bluetooth LE + Wi-Fi Direct with multi-hop TTL relay (no SIM or internet required).
-- **Density-Independent Live Radar**: `dp/sp`-scaled compass & GPS HUD built to render cleanly on every phone size.
-- **Offline Group Chat & Voice Replay**: Re-listen to recent walkie-talkie clips and send text messages without mobile signal.
-- **Find-Friend Screen Beacon**: Synchronized neon color screen flash per squad code for concerts, melas, malls, and camps.
-- **Walkie-Talkie Radio FX**: Optional authentic radio static squelch + roger beep + hands-free mic lock.
-- **Cloud APK Build**: Tested and compiled cleanly in GitHub Actions without local Android Studio.
+- **Offline P2P Mesh (`P2P_CLUSTER`)**: Bluetooth LE + Wi-Fi Direct multi-hop relay with auto-retry and discovery watchdog.
+- **Precision Lock-On Finder & Offline Pin Spot**: Auto-zoom radar, rotating direction compass, BLE RSSI indoor proximity, and offline parked-bike/gate spot pinning.
+- **SOS Siren & Locate**: Multi-pulse emergency siren, vibration, high-priority notification, and 1-tap SOS sender tracking.
+- **Offline Group Chat & Voice Clips**: Text chat, live mic level meter, mute incoming voice option, and Delete for Me / Everyone.
+- **Optimized Release Build**: R8-shrunk `SquadPing.apk` built cleanly via GitHub Actions.

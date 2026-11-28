@@ -121,10 +121,19 @@ data class SquadMember(
 
 data class SquadAlert(
     val id: String,
+    val senderId: String = "",
     val senderName: String,
     val message: String,
     val isUrgent: Boolean,
+    val isSos: Boolean = false,
     val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class SavedSpotPin(
+    val label: String,
+    val latitude: Double,
+    val longitude: Double,
+    val pinnedAtMs: Long = System.currentTimeMillis()
 )
 
 data class SquadChatMessage(
@@ -168,6 +177,8 @@ data class SquadUiState(
     val directPeerCount: Int = 0,
     val members: Map<String, SquadMember> = emptyMap(),
     val trackedMemberId: String? = null,
+    val savedPin: SavedSpotPin? = null,
+    val isTrackingPin: Boolean = false,
     val selfLat: Double? = null,
     val selfLon: Double? = null,
     val selfSpeedKmh: Float = 0f,
@@ -175,6 +186,7 @@ data class SquadUiState(
     val selfBatteryPct: Int = 100,
     val hasGpsLock: Boolean = false,
     val allowIncomingBuzz: Boolean = false,
+    val isVoiceMuted: Boolean = false,
     val isTransmittingVoice: Boolean = false,
     val isVoiceLocked: Boolean = false,
     val micLevel: Float = 0f,

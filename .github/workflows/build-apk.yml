@@ -20,7 +20,7 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -30,26 +30,25 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build Optimized Release APK
+        run: gradle assembleRelease --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: squadping-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: squadping-apk
+          path: app/build/outputs/apk/release/*.apk
 
-      - name: Publish latest Debug APK release
+      - name: Publish latest SquadPing APK release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          cp "$APK_PATH" SquadPing-debug.apk
-          if gh release view latest-debug >/dev/null 2>&1; then
-            gh release upload latest-debug SquadPing-debug.apk --clobber
+          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "$APK_PATH" SquadPing.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest SquadPing.apk --clobber
           else
-            gh release create latest-debug SquadPing-debug.apk \
-              --title "SquadPing Latest Debug APK" \
-              --notes "Automated cloud build from commit ${{ github.sha }}" \
-              --prerelease
+            gh release create latest SquadPing.apk \
+              --title "SquadPing Latest Release APK" \
+              --notes "Automated cloud release build from commit ${{ github.sha }}"
           fi

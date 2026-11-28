@@ -186,6 +186,14 @@ class WalkieTalkieAudioEngine {
         }
     }
 
+    fun playSosSiren(scope: CoroutineScope? = null) {
+        // Distinct 4-pulse high-visibility emergency tone (~1.4s)
+        repeat(2) {
+            playSynthTone(freqHz = 880.0, durationMs = 170, amplitude = 15500, scope = scope)
+            playSynthTone(freqHz = 1240.0, durationMs = 190, amplitude = 16500, scope = scope)
+        }
+    }
+
     private fun computeNormalizedRms(pcm16: ByteArray): Float {
         if (pcm16.size < 2) return 0f
         var sumSq = 0.0

@@ -34,6 +34,7 @@ import com.google.android.gms.nearby.connection.Strategy
 import com.squadping.app.audio.WalkieTalkieAudioEngine
 import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.ProximityTier
+import com.squadping.app.model.SavedSpotPin
 import com.squadping.app.model.SquadAlert
 import com.squadping.app.model.SquadChatMessage
 import com.squadping.app.model.SquadConfig
@@ -42,6 +43,7 @@ import com.squadping.app.model.SquadMode
 import com.squadping.app.model.SquadUiState
 import com.squadping.app.model.TacticalSignalType
 import com.squadping.app.model.VoiceClipItem
+import com.squadping.app.service.SquadRuntime
 import com.squadping.app.util.GeoRadarMath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -340,6 +342,7 @@ class MeshSquadManager(private val appContext: Context) {
             isActive = true,
             config = config,
             radioFxEnabled = config.radioFxEnabled,
+            savedPin = loadSavedPin(),
             hardwareWarning = hwWarning,
             statusText = if (hwWarning != null) "Waiting for Bluetooth/Location" else "Scanning (${config.normalizedCode})...",
             selfBatteryPct = readBatteryPct()
@@ -410,7 +413,7 @@ class MeshSquadManager(private val appContext: Context) {
     fun selectTrackedMember(riderId: String?) {
         val nextId = if (_uiState.value.trackedMemberId == riderId) null else riderId
         arrivedNotifiedForTargetId = null
-        _uiState.update { it.copy(trackedMemberId = nextId) }
+        _uiState.update { it.copy(trackedMemberId = nextId, isTrackingPin = false) }
         bleTracker.updatePrecision(highPrecision = nextId != null)
         if (nextId != null) {
             evaluateTrackedProximityFeedback()
@@ -420,6 +423,63 @@ class MeshSquadManager(private val appContext: Context) {
     fun toggleAllowIncomingBuzz() {
         _uiState.update { it.copy(allowIncomingBuzz = !it.allowIncomingBuzz) }
         sendBeaconNow()
+    }
+
+    fun toggleVoiceMute() {
+        _uiState.update { it.copy(isVoiceMuted = !it.isVoiceMuted) }
+    }
+
+    fun pinCurrentSpot(label: String = "Pinned Spot") {
+        val state = _uiState.value
+        val lat = state.selfLat
+        val lon = state.selfLon
+        val now = System.currentTimeMillis()
+        if (lat == null || lon == null) {
+            _uiState.update {
+                it.copy(
+                    latestAlert = SquadAlert(
+                        id = "pin_wait_$now",
+                        senderName = "GPS",
+                        message = "Waiting for GPS lock before dropping pin",
+                        isUrgent = false,
+                        timestampMs = now
+                    )
+                )
+            }
+            return
+        }
+        val pin = SavedSpotPin(label = label, latitude = lat, longitude = lon, pinnedAtMs = now)
+        persistSavedPin(pin)
+        _uiState.update {
+            it.copy(
+                savedPin = pin,
+                latestAlert = SquadAlert(
+                    id = "pin_ok_$now",
+                    senderName = "Pin",
+                    message = "Saved offline spot pin on radar",
+                    isUrgent = false,
+                    timestampMs = now
+                )
+            )
+        }
+    }
+
+    fun clearPinnedSpot() {
+        persistSavedPin(null)
+        _uiState.update { it.copy(savedPin = null, isTrackingPin = false) }
+    }
+
+    fun toggleTrackPinnedSpot() {
+        val state = _uiState.value
+        if (state.savedPin == null) return
+        val nextTrackPin = !state.isTrackingPin
+        _uiState.update {
+            it.copy(
+                isTrackingPin = nextTrackPin,
+                trackedMemberId = if (nextTrackPin) null else it.trackedMemberId
+            )
+        }
+        bleTracker.updatePrecision(highPrecision = false)
     }
 
     fun sendBuzzToMember(targetRiderId: String) {
@@ -887,6 +947,7 @@ class MeshSquadManager(private val appContext: Context) {
                         scope.launch(Dispatchers.IO) { audioEngine.playTargetArrivedChime(scope) }
                     }
                 } else {
+                    val isSos = packet.signalType == TacticalSignalType.SOS_EMERGENCY
                     val label = packet.signalType.labelFor(mode)
                     _uiState.update { state ->
                         val existing = state.members[packet.originId]
@@ -901,18 +962,32 @@ class MeshSquadManager(private val appContext: Context) {
                             members = state.members + (packet.originId to updatedMember),
                             latestAlert = SquadAlert(
                                 id = packet.msgId.toString(),
+                                senderId = packet.originId,
                                 senderName = packet.callsign,
-                                message = "${packet.callsign}: $label",
+                                message = if (isSos) "SOS from ${packet.callsign}!" else "${packet.callsign}: $label",
                                 isUrgent = packet.signalType.isUrgent,
+                                isSos = isSos,
                                 timestampMs = now
                             )
                         )
                     }
-                    scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent, scope) }
+                    if (isSos) {
+                        vibrateSosPattern()
+                        SquadRuntime.postSosNotification(
+                            appContext,
+                            packet.callsign,
+                            stateNow.config?.normalizedCode ?: "SQUAD"
+                        )
+                        scope.launch(Dispatchers.IO) { audioEngine.playSosSiren(scope) }
+                    } else {
+                        scope.launch(Dispatchers.IO) { audioEngine.playAlertChime(packet.signalType.isUrgent, scope) }
+                    }
                 }
             }
             is MeshPacket.Voice -> {
-                scope.launch(Dispatchers.IO) { audioEngine.playVoiceChunk(packet.pcmAudio, scope) }
+                if (!stateNow.isVoiceMuted) {
+                    scope.launch(Dispatchers.IO) { audioEngine.playVoiceChunk(packet.pcmAudio, scope) }
+                }
                 synchronized(voiceBufferLock) {
                     val existing = incomingVoiceBuffers[packet.originId]
                     val acc = if (existing == null || existing.sessionId != packet.sessionId) {
@@ -1164,6 +1239,38 @@ class MeshSquadManager(private val appContext: Context) {
         runCatching {
             vibratorInstance()?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 140, 90, 140, 90, 200), -1))
         }
+    }
+
+    private fun vibrateSosPattern() {
+        runCatching {
+            vibratorInstance()?.vibrate(
+                VibrationEffect.createWaveform(longArrayOf(0, 250, 100, 250, 100, 350, 150, 350), -1)
+            )
+        }
+    }
+
+    private fun loadSavedPin(): SavedSpotPin? {
+        val prefs = appContext.getSharedPreferences("squadping_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("has_saved_pin", false)) return null
+        val label = prefs.getString("pin_label", "Pinned Spot") ?: "Pinned Spot"
+        val lat = Double.fromBits(prefs.getLong("pin_lat_bits", 0L))
+        val lon = Double.fromBits(prefs.getLong("pin_lon_bits", 0L))
+        val time = prefs.getLong("pin_time", System.currentTimeMillis())
+        return SavedSpotPin(label = label, latitude = lat, longitude = lon, pinnedAtMs = time)
+    }
+
+    private fun persistSavedPin(pin: SavedSpotPin?) {
+        val editor = appContext.getSharedPreferences("squadping_prefs", Context.MODE_PRIVATE).edit()
+        if (pin == null) {
+            editor.putBoolean("has_saved_pin", false)
+        } else {
+            editor.putBoolean("has_saved_pin", true)
+                .putString("pin_label", pin.label)
+                .putLong("pin_lat_bits", pin.latitude.toRawBits())
+                .putLong("pin_lon_bits", pin.longitude.toRawBits())
+                .putLong("pin_time", pin.pinnedAtMs)
+        }
+        editor.apply()
     }
 
     private fun nextMsgId(): Long {

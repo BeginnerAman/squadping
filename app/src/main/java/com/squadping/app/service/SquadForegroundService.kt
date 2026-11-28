@@ -1,5 +1,6 @@
 package com.squadping.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,14 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.squadping.app.MainActivity
+import com.squadping.app.R
 import com.squadping.app.mesh.MeshSquadManager
 import com.squadping.app.model.SquadConfig
 import com.squadping.app.model.SquadUiState
@@ -59,12 +63,56 @@ object SquadRuntime {
     fun rescan(context: Context) {
         getManager(context).rescanNow()
     }
+
+    fun postSosNotification(context: Context, senderName: String, squadCode: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val sosChannel = NotificationChannel(
+                SquadForegroundService.CHANNEL_SOS_ID,
+                "Emergency SOS Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority alerts when a squad member triggers SOS"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(sosChannel)
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            911,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, SquadForegroundService.CHANNEL_SOS_ID)
+            .setContentTitle("SOS Alert • $senderName ($squadCode)")
+            .setContentText("$senderName triggered Emergency SOS. Tap to locate them on radar.")
+            .setSmallIcon(R.drawable.ic_squadping_logo)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+
+        nm.notify(SquadForegroundService.SOS_NOTIFICATION_ID, notification)
+    }
 }
 
 class SquadForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "squadping_mesh_channel"
+        const val CHANNEL_SOS_ID = "squadping_sos_channel"
         const val NOTIFICATION_ID = 4201
+        const val SOS_NOTIFICATION_ID = 4911
         const val ACTION_START = "com.squadping.app.ACTION_START_MESH"
         const val EXTRA_SQUAD_CODE = "squad_code"
     }
@@ -95,7 +143,6 @@ class SquadForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Leave foreground mesh active only if squad is currently running; otherwise clean up
         if (!SquadRuntime.uiState(this).value.isActive) {
             stopSelf()
         }
@@ -109,7 +156,7 @@ class SquadForegroundService : Service() {
                 "SquadPing Offline Mesh",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps offline Walkie-Talkie and Squad Radar active on rides and treks"
+                description = "Keeps offline Walkie-Talkie and Squad Radar active"
             }
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
@@ -128,7 +175,7 @@ class SquadForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("SquadPing Active • $squadCode")
             .setContentText("Offline Walkie-Talkie & Squad Radar running")
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_squadping_logo)
             .setOngoing(true)
             .setContentIntent(pending)
             .build()
