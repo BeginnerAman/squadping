@@ -101,7 +101,7 @@ fun BeaconOverlay(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Hold your screen up — everyone in this squad flashes this exact signal color.",
+                    text = "Hold your screen up. Everyone in this squad flashes this exact signal color.",
                     color = SquadColors.TextMuted,
                     fontSize = 12.5.sp,
                     textAlign = TextAlign.Center

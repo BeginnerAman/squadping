@@ -316,7 +316,7 @@ fun SquadRadarCanvas(
                 val dist = GeoRadarMath.distanceMeters(selfLat, selfLon, savedPin.latitude, savedPin.longitude)
                 val bearing = GeoRadarMath.bearingDegrees(selfLat, selfLon, savedPin.latitude, savedPin.longitude)
                 val relDeg = GeoRadarMath.relativeAngleDegrees(bearing, selfHeadingDeg.toDouble())
-                val normDist = (dist / maxRadarMeters).coerceIn(0.08, 0.90)
+                val normDist = (dist / maxRadarMeters).coerceIn(0.0, 0.90)
                 val rad = Math.toRadians(relDeg - 90.0)
                 val px = center.x + (radius * normDist * cos(rad)).toFloat()
                 val py = center.y + (radius * normDist * sin(rad)).toFloat()
@@ -513,7 +513,8 @@ private fun PrecisionLockOnCompass(
         GeoRadarMath.relativeAngleDegrees(bearing, selfHeadingDeg.toDouble()).toFloat()
     } else 0f
 
-    val tier = GeoRadarMath.resolveProximityTier(gpsDist, bleRssiDbm, bleFresh)
+    val rawTier = GeoRadarMath.resolveProximityTier(gpsDist, bleRssiDbm, bleFresh)
+    val tier = if (isPinTarget && gpsDist != null && gpsDist <= 14.0) ProximityTier.ARRIVED else rawTier
     val bleDist = if (bleFresh && bleRssiDbm != null) {
         GeoRadarMath.estimateBleDistanceMeters(bleRssiDbm)
     } else null
@@ -542,8 +543,8 @@ private fun PrecisionLockOnCompass(
     }
 
     val statusSubtitle = when (tier) {
-        ProximityTier.ARRIVED -> if (isPinTarget) "Reached your pinned spot" else "Right nearby — look around"
-        ProximityTier.CLOSE -> "Very close — almost there"
+        ProximityTier.ARRIVED -> if (isPinTarget) "Reached your pinned spot" else "Right nearby, look around"
+        ProximityTier.CLOSE -> "Very close, almost there"
         ProximityTier.APPROACHING -> "Getting closer"
         ProximityTier.FAR -> if (bearing != null) "Follow direction arrow" else "Connected on mesh"
     }

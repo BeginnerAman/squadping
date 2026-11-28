@@ -181,6 +181,7 @@ data class SquadUiState(
     val isTrackingPin: Boolean = false,
     val selfLat: Double? = null,
     val selfLon: Double? = null,
+    val selfAccuracyMeters: Float? = null,
     val selfSpeedKmh: Float = 0f,
     val selfHeadingDeg: Float = 0f,
     val selfBatteryPct: Int = 100,

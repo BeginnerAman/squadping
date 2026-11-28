@@ -151,10 +151,18 @@ class MeshSquadManager(private val appContext: Context) {
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private var lastReportedHeadingDeg = -999f
+    private var lastGoodLocation: Location? = null
+    private var lastGoodLocationAtMs: Long = 0L
 
     private val locationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
+            val now = System.currentTimeMillis()
+            if (!shouldAcceptLocation(location, now)) return
+
+            lastGoodLocation = location
+            lastGoodLocationAtMs = now
             val speedKmh = if (location.hasSpeed()) location.speed * 3.6f else 0f
+            val accuracy = if (location.hasAccuracy()) location.accuracy else null
             _uiState.update { state ->
                 val updatedBreadcrumbs = if (state.breadcrumbs.isEmpty() ||
                     GeoRadarMath.distanceMeters(
@@ -171,12 +179,35 @@ class MeshSquadManager(private val appContext: Context) {
                 state.copy(
                     selfLat = location.latitude,
                     selfLon = location.longitude,
+                    selfAccuracyMeters = accuracy,
                     selfSpeedKmh = speedKmh,
-                    hasGpsLock = true,
+                    hasGpsLock = location.provider == LocationManager.GPS_PROVIDER && (accuracy == null || accuracy <= 30f),
                     breadcrumbs = updatedBreadcrumbs
                 )
             }
             evaluateTrackedProximityFeedback()
+        }
+
+        private fun shouldAcceptLocation(candidate: Location, nowMs: Long): Boolean {
+            val current = lastGoodLocation
+            val candAcc = if (candidate.hasAccuracy()) candidate.accuracy else 999f
+            if (current == null) {
+                return candidate.provider == LocationManager.GPS_PROVIDER || candAcc <= 65f
+            }
+            val currentAcc = if (current.hasAccuracy()) current.accuracy else 999f
+            val ageMs = nowMs - lastGoodLocationAtMs
+            // Never let coarse cell/Wi-Fi network updates jump over an active GPS fix
+            if (candidate.provider == LocationManager.NETWORK_PROVIDER &&
+                current.provider == LocationManager.GPS_PROVIDER &&
+                ageMs < 30_000L
+            ) {
+                return false
+            }
+            // Reject noisy spikes when we already have a clear recent fix
+            if (candAcc > 35f && currentAcc <= 25f && ageMs < 30_000L) {
+                return false
+            }
+            return true
         }
 
         @Deprecated("Deprecated in Android API 29")
@@ -331,6 +362,8 @@ class MeshSquadManager(private val appContext: Context) {
         endpointNames.clear()
         retryCounts.clear()
         arrivedNotifiedForTargetId = null
+        lastGoodLocation = null
+        lastGoodLocationAtMs = 0L
 
         synchronized(voiceBufferLock) {
             outgoingVoiceBuffer.reset()
@@ -433,14 +466,21 @@ class MeshSquadManager(private val appContext: Context) {
         val state = _uiState.value
         val lat = state.selfLat
         val lon = state.selfLon
+        val bestLoc = lastGoodLocation
+        val acc = state.selfAccuracyMeters ?: 999f
         val now = System.currentTimeMillis()
-        if (lat == null || lon == null) {
+        if (lat == null || lon == null || bestLoc?.provider != LocationManager.GPS_PROVIDER || acc > 25f) {
+            val hint = if (lat != null && acc < 900f) {
+                "Step outdoors for clearer GPS to pin spot (now +/-${acc.toInt()}m, need <= 25m)"
+            } else {
+                "Waiting for outdoor GPS lock before pinning spot"
+            }
             _uiState.update {
                 it.copy(
                     latestAlert = SquadAlert(
                         id = "pin_wait_$now",
                         senderName = "GPS",
-                        message = "Waiting for GPS lock before dropping pin",
+                        message = hint,
                         isUrgent = false,
                         timestampMs = now
                     )
@@ -456,7 +496,7 @@ class MeshSquadManager(private val appContext: Context) {
                 latestAlert = SquadAlert(
                     id = "pin_ok_$now",
                     senderName = "Pin",
-                    message = "Saved offline spot pin on radar",
+                    message = "Pinned outdoor spot (+/-${acc.toInt()}m)",
                     isUrgent = false,
                     timestampMs = now
                 )
@@ -807,7 +847,10 @@ class MeshSquadManager(private val appContext: Context) {
                 locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 5f, locationListener)
             }
             val lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            if (lastGps != null) {
+            if (lastGps != null &&
+                (System.currentTimeMillis() - lastGps.time) < 120_000L &&
+                (!lastGps.hasAccuracy() || lastGps.accuracy <= 35f)
+            ) {
                 locationListener.onLocationChanged(lastGps)
             }
         }
