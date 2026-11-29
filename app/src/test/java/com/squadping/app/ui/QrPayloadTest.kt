@@ -11,11 +11,11 @@ class QrPayloadTest {
 
     @Test
     fun encodeAndParse_preservesChannelCodeAndMode() {
-        val payload = QrPayloadCodec.encode("ride 42", SquadMode.RIDE_AND_TREK)
+        val payload = QrPayloadCodec.encode("ride 42", SquadMode.RIDE_TREK)
         val parsed = QrPayloadCodec.parse(payload)
         assertNotNull(parsed)
         assertEquals("RIDE42", parsed!!.squadCode)
-        assertEquals(SquadMode.RIDE_AND_TREK, parsed.mode)
+        assertEquals(SquadMode.RIDE_TREK, parsed.mode)
     }
 
     @Test
