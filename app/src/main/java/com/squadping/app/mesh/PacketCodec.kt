@@ -1,5 +1,6 @@
 package com.squadping.app.mesh
 
+import com.squadping.app.audio.ImaAdpcmCodec
 import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.TacticalSignalType
 import java.nio.ByteBuffer
@@ -110,6 +111,7 @@ object PacketCodec {
     private const val TYPE_VOICE: Byte = 3
     private const val TYPE_CHAT: Byte = 4
     private const val TYPE_DELETE: Byte = 5
+    private const val TYPE_VOICE_ADPCM: Byte = 6
     private const val MAX_STRING_BYTES = 64
     private const val MAX_CHAT_BYTES = 512
     private const val MAX_VOICE_BYTES = 16_384
@@ -117,6 +119,7 @@ object PacketCodec {
     fun encode(packet: MeshPacket): ByteArray {
         val originBytes = utf8Bounded(packet.originId, MAX_STRING_BYTES)
         val nameBytes = utf8Bounded(packet.callsign, MAX_STRING_BYTES)
+        val compressedVoice = if (packet is MeshPacket.Voice) ImaAdpcmCodec.encode(packet.pcmAudio) else ByteArray(0)
         val extraBytes = when (packet) {
             is MeshPacket.Chat -> utf8Bounded(packet.text, MAX_CHAT_BYTES)
             is MeshPacket.Signal -> utf8Bounded(packet.targetRiderId, MAX_STRING_BYTES)
@@ -128,7 +131,7 @@ object PacketCodec {
         val bodySize = when (packet) {
             is MeshPacket.Beacon -> 8 + 8 + 4 + 4 + 1 + 8
             is MeshPacket.Signal -> 1 + 8 + 2 + extraBytes.size
-            is MeshPacket.Voice -> 8 + 4 + packet.pcmAudio.size
+            is MeshPacket.Voice -> 8 + 4 + compressedVoice.size
             is MeshPacket.Chat -> 8 + 2 + extraBytes.size
             is MeshPacket.Delete -> 1 + 2 + extraBytes.size
         }
@@ -139,7 +142,7 @@ object PacketCodec {
             when (packet) {
                 is MeshPacket.Beacon -> TYPE_BEACON
                 is MeshPacket.Signal -> TYPE_SIGNAL
-                is MeshPacket.Voice -> TYPE_VOICE
+                is MeshPacket.Voice -> TYPE_VOICE_ADPCM
                 is MeshPacket.Chat -> TYPE_CHAT
                 is MeshPacket.Delete -> TYPE_DELETE
             }
@@ -169,8 +172,8 @@ object PacketCodec {
             }
             is MeshPacket.Voice -> {
                 buffer.putLong(packet.sessionId)
-                buffer.putInt(packet.pcmAudio.size)
-                buffer.put(packet.pcmAudio)
+                buffer.putInt(compressedVoice.size)
+                buffer.put(compressedVoice)
             }
             is MeshPacket.Chat -> {
                 buffer.putLong(packet.timestampMs)
@@ -261,6 +264,25 @@ object PacketCodec {
                         hopCount = hopCount,
                         sessionId = sessionId,
                         pcmAudio = pcm
+                    )
+                }
+                TYPE_VOICE_ADPCM -> {
+                    if (buffer.remaining() < 12) return null
+                    val sessionId = buffer.getLong()
+                    val adpcmLen = buffer.getInt()
+                    if (adpcmLen <= 0 || adpcmLen > MAX_VOICE_BYTES || buffer.remaining() < adpcmLen) return null
+                    val adpcm = ByteArray(adpcmLen)
+                    buffer.get(adpcm)
+                    val decodedPcm = ImaAdpcmCodec.decode(adpcm)
+                    if (decodedPcm.isEmpty()) return null
+                    MeshPacket.Voice(
+                        msgId = msgId,
+                        originId = originId,
+                        callsign = callsign,
+                        ttl = ttl,
+                        hopCount = hopCount,
+                        sessionId = sessionId,
+                        pcmAudio = decodedPcm
                     )
                 }
                 TYPE_CHAT -> {

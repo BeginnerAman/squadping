@@ -42,6 +42,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -77,6 +78,7 @@ fun SquadRadarCanvas(
     hasGpsLock: Boolean,
     showSpeedMetrics: Boolean,
     members: List<SquadMember>,
+    breadcrumbs: List<Pair<Double, Double>>,
     trackedMemberId: String?,
     savedPin: SavedSpotPin?,
     isTrackingPin: Boolean,
@@ -202,6 +204,11 @@ fun SquadRadarCanvas(
 
     val arrowPath = remember { Path() }
     val diamondPath = remember { Path() }
+    val trailPath = remember { Path() }
+    val trailStrokePx = with(density) { 1.6.dp.toPx() }
+    val trailDashEffect = remember(trailStrokePx) {
+        PathEffect.dashPathEffect(floatArrayOf(trailStrokePx * 3f, trailStrokePx * 3f), 0f)
+    }
     val cardinals = remember { listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0) }
     var dotPositions by remember { mutableStateOf<List<Pair<String, Offset>>>(emptyList()) }
     var pinOffset by remember { mutableStateOf<Offset?>(null) }
@@ -310,6 +317,36 @@ fun SquadRadarCanvas(
             arrowPath.lineTo(center.x - arrowSizePx * 0.7f, center.y + arrowSizePx * 0.75f)
             arrowPath.close()
             drawPath(arrowPath, color = SquadColors.Platinum)
+
+            // Draw traveled offline breadcrumb trail
+            if (selfLat != null && selfLon != null && breadcrumbs.size >= 2) {
+                trailPath.reset()
+                var started = false
+                breadcrumbs.forEach { (bLat, bLon) ->
+                    val dist = GeoRadarMath.distanceMeters(selfLat, selfLon, bLat, bLon)
+                    if (dist <= maxRadarMeters * 1.15) {
+                        val bearing = GeoRadarMath.bearingDegrees(selfLat, selfLon, bLat, bLon)
+                        val relDeg = GeoRadarMath.relativeAngleDegrees(bearing, selfHeadingDeg.toDouble())
+                        val normDist = (dist / maxRadarMeters).coerceIn(0.0, 0.94)
+                        val rad = Math.toRadians(relDeg - 90.0)
+                        val bx = center.x + (radius * normDist * cos(rad)).toFloat()
+                        val by = center.y + (radius * normDist * sin(rad)).toFloat()
+                        if (!started) {
+                            trailPath.moveTo(bx, by)
+                            started = true
+                        } else {
+                            trailPath.lineTo(bx, by)
+                        }
+                    }
+                }
+                if (started) {
+                    drawPath(
+                        path = trailPath,
+                        color = SquadColors.AccentSoft.copy(alpha = 0.35f),
+                        style = Stroke(width = trailStrokePx, pathEffect = trailDashEffect, cap = StrokeCap.Round)
+                    )
+                }
+            }
 
             // Draw Offline Saved Spot Pin if present
             if (selfLat != null && selfLon != null && savedPin != null) {

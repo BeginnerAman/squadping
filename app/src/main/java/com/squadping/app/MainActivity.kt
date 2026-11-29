@@ -26,6 +26,8 @@ import com.squadping.app.model.SquadConfig
 import com.squadping.app.model.SquadMode
 import com.squadping.app.service.SquadRuntime
 import com.squadping.app.ui.JoinSquadScreen
+import com.squadping.app.ui.ParsedSquadQr
+import com.squadping.app.ui.QrScannerDialog
 import com.squadping.app.ui.SquadCockpitScreen
 import com.squadping.app.ui.theme.SquadPingTheme
 import java.util.UUID
@@ -34,12 +36,22 @@ class MainActivity : ComponentActivity() {
 
     private var hasAllPermissions by mutableStateOf(false)
     private var preflightHardwareWarning by mutableStateOf<String?>(null)
+    private var showQrScanner by mutableStateOf(false)
+    private var scannedQr by mutableStateOf<ParsedSquadQr?>(null)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         hasAllPermissions = checkRequiredPermissions()
         preflightHardwareWarning = SquadRuntime.getManager(this).checkHardwareWarning()
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showQrScanner = true
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,6 +113,9 @@ class MainActivity : ComponentActivity() {
                         onRequestPermissions = { requestMissingPermissions() },
                         onOpenSettings = { openConnectivitySettings() },
                         onShareSquadCode = { code -> shareSquadInvite(code) },
+                        onScanQrClick = { requestCameraAndOpenScanner() },
+                        scannedQr = scannedQr,
+                        onConsumeScannedQr = { scannedQr = null },
                         onDismissLastSession = {
                             lastSessionConfig = null
                             prefs.edit().putBoolean("has_last_session", false).apply()
@@ -119,6 +134,15 @@ class MainActivity : ComponentActivity() {
                         },
                         riderId = riderId
                     )
+                    if (showQrScanner) {
+                        QrScannerDialog(
+                            onCodeScanned = { parsed ->
+                                scannedQr = parsed
+                                showQrScanner = false
+                            },
+                            onDismiss = { showQrScanner = false }
+                        )
+                    }
                 } else {
                     SquadCockpitScreen(
                         uiState = uiState,
@@ -127,6 +151,7 @@ class MainActivity : ComponentActivity() {
                         onToggleRadioFx = { manager.toggleRadioFx() },
                         onToggleVoiceMute = { manager.toggleVoiceMute() },
                         onToggleAllowBuzz = { manager.toggleAllowIncomingBuzz() },
+                        onToggleBluetoothMic = { manager.toggleBluetoothHeadsetMic() },
                         onPinCurrentSpot = { manager.pinCurrentSpot() },
                         onToggleTrackPin = { manager.toggleTrackPinnedSpot() },
                         onClearPinnedSpot = { manager.clearPinnedSpot() },
@@ -218,6 +243,18 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(missing)
         } else {
             hasAllPermissions = true
+        }
+    }
+
+    private fun requestCameraAndOpenScanner() {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            showQrScanner = true
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 }

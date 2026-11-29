@@ -1,12 +1,16 @@
 package com.squadping.app.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -172,6 +176,11 @@ class WalkieTalkieAudioEngine {
         playSynthTone(freqHz = 1480.0, durationMs = 28, amplitude = 5500, scope = scope)
     }
 
+    fun playChannelBusyTone(scope: CoroutineScope? = null) {
+        playSynthTone(freqHz = 440.0, durationMs = 70, amplitude = 8000, scope = scope)
+        playSynthTone(freqHz = 360.0, durationMs = 85, amplitude = 8000, scope = scope)
+    }
+
     fun playTargetArrivedChime(scope: CoroutineScope? = null) {
         playSynthTone(freqHz = 880.0, durationMs = 90, amplitude = 9000, scope = scope)
         playSynthTone(freqHz = 1320.0, durationMs = 150, amplitude = 10500, scope = scope)
@@ -292,6 +301,37 @@ class WalkieTalkieAudioEngine {
                 audioTrack?.release()
             }
             audioTrack = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun configureBluetoothScoMic(context: Context, enable: Boolean) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (enable) {
+                    val scoDevice = am.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                    if (scoDevice != null) {
+                        am.mode = AudioManager.MODE_IN_COMMUNICATION
+                        am.setCommunicationDevice(scoDevice)
+                    }
+                } else {
+                    am.clearCommunicationDevice()
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+            } else {
+                if (enable) {
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    am.startBluetoothSco()
+                    am.isBluetoothScoOn = true
+                } else {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+            }
         }
     }
 }

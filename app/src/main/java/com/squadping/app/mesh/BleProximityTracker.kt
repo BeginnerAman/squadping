@@ -12,7 +12,9 @@ import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import com.squadping.app.util.GeoRadarMath
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Lightweight BLE manufacturer-data proximity beacon & RSSI scanner.
@@ -33,6 +35,7 @@ class BleProximityTracker(
     private var activeChannelHash: Int = 0
     private var isAdvertising = false
     private var isScanning = false
+    private val rssiWindows = ConcurrentHashMap<Int, ArrayDeque<Int>>()
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -52,7 +55,13 @@ class BleProximityTracker(
             val channelHash = buf.int
             val riderHash = buf.int
             if (channelHash == activeChannelHash) {
-                onPeerRssi(riderHash, result.rssi)
+                val window = rssiWindows.getOrPut(riderHash) { ArrayDeque(5) }
+                val smoothed = synchronized(window) {
+                    if (window.size >= 5) window.removeFirst()
+                    window.addLast(result.rssi)
+                    GeoRadarMath.smoothRssi(window.toList()) ?: result.rssi
+                }
+                onPeerRssi(riderHash, smoothed)
             }
         }
     }
@@ -139,5 +148,6 @@ class BleProximityTracker(
         }
         isAdvertising = false
         advertiser = null
+        rssiWindows.clear()
     }
 }

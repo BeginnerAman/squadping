@@ -2,12 +2,15 @@ package com.squadping.app.mesh
 
 import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.TacticalSignalType
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 class PacketCodecTest {
 
@@ -58,7 +61,13 @@ class PacketCodecTest {
         assertEquals(TacticalSignalType.BUZZ_NUDGE, decodedSig.signalType)
         assertEquals("user-99", decodedSig.targetRiderId)
 
-        val pcm = byteArrayOf(10, -20, 30, -40, 50, 60)
+        val sampleCount = 800
+        val pcm = ByteArray(sampleCount * 2)
+        for (i in 0 until sampleCount) {
+            val s = (sin(2.0 * PI * 440.0 * i / 8000.0) * 14_000.0).roundToInt()
+            pcm[i * 2] = (s and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
         val voice = MeshPacket.Voice(
             msgId = 77L,
             originId = "user-3",
@@ -68,10 +77,23 @@ class PacketCodecTest {
             sessionId = 999111L,
             pcmAudio = pcm
         )
-        val decodedVoice = PacketCodec.decode(PacketCodec.encode(voice)) as? MeshPacket.Voice
+        val encoded = PacketCodec.encode(voice)
+        assertTrue(encoded.size < pcm.size / 2)
+
+        val decodedVoice = PacketCodec.decode(encoded) as? MeshPacket.Voice
         assertNotNull(decodedVoice)
         assertEquals(999111L, decodedVoice!!.sessionId)
-        assertArrayEquals(pcm, decodedVoice.pcmAudio)
+        assertEquals(pcm.size, decodedVoice.pcmAudio.size)
+
+        var totalAbsError = 0L
+        for (i in 0 until sampleCount) {
+            val orig = (pcm[i * 2].toInt() and 0xFF) or (pcm[i * 2 + 1].toInt() shl 8)
+            val dec = (decodedVoice.pcmAudio[i * 2].toInt() and 0xFF) or
+                (decodedVoice.pcmAudio[i * 2 + 1].toInt() shl 8)
+            totalAbsError += abs(orig.toShort().toInt() - dec.toShort().toInt())
+        }
+        val meanAbsError = totalAbsError.toDouble() / sampleCount
+        assertTrue("ADPCM mean error too high: $meanAbsError", meanAbsError < 1500.0)
     }
 
     @Test

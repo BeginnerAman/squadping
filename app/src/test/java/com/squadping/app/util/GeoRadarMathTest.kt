@@ -3,6 +3,7 @@ package com.squadping.app.util
 import com.squadping.app.model.ProximityTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,5 +48,15 @@ class GeoRadarMathTest {
         assertFalse(GeoRadarMath.isMemberLeftBehind(120.0, 350, now - 10_000L, now))
         assertTrue(GeoRadarMath.isMemberLeftBehind(420.0, 350, now - 10_000L, now))
         assertTrue(GeoRadarMath.isMemberLeftBehind(120.0, 350, now - 150_000L, now))
+    }
+
+    @Test
+    fun smoothRssi_dropsOutliersAndReturnsTrimmedMean() {
+        assertNull(GeoRadarMath.smoothRssi(emptyList()))
+        assertEquals(-68, GeoRadarMath.smoothRssi(listOf(-68)))
+        assertEquals(-69, GeoRadarMath.smoothRssi(listOf(-70, -68)))
+        // 5 samples with one sharp spike (-30) and one deep dip (-99): drops extremes cleanly
+        val smoothed = GeoRadarMath.smoothRssi(listOf(-72, -30, -70, -99, -69))
+        assertEquals(-70, smoothed)
     }
 }

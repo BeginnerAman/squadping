@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Share
@@ -53,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +89,9 @@ fun JoinSquadScreen(
     onRequestPermissions: () -> Unit,
     onOpenSettings: () -> Unit,
     onShareSquadCode: (String) -> Unit,
+    onScanQrClick: () -> Unit,
+    scannedQr: ParsedSquadQr?,
+    onConsumeScannedQr: () -> Unit,
     onDismissLastSession: () -> Unit,
     onJoinSquad: (SquadConfig) -> Unit,
     riderId: String
@@ -98,7 +104,20 @@ fun JoinSquadScreen(
     }
     var radioFxEnabled by rememberSaveable { mutableStateOf(lastSessionConfig?.radioFxEnabled ?: true) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var showQrDialog by rememberSaveable { mutableStateOf(false) }
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(scannedQr) {
+        scannedQr?.let { qr ->
+            squadCode = qr.squadCode
+            qr.mode?.let { mode ->
+                selectedMode = mode
+                maxGapMeters = mode.defaultMaxGapMeters.toFloat()
+            }
+            validationError = null
+            onConsumeScannedQr()
+        }
+    }
 
     val squadCodeFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -334,6 +353,77 @@ fun JoinSquadScreen(
                             .focusRequester(squadCodeFocus)
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            onClick = onScanQrClick,
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = SquadColors.AccentSoft,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Scan QR",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                if (squadCode.trim().isEmpty()) {
+                                    squadCode = "CREW-${Random.nextInt(10, 99)}"
+                                }
+                                validationError = null
+                                showQrDialog = true
+                            },
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCode2,
+                                    contentDescription = null,
+                                    tint = SquadColors.TextPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Show QR",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
                     if (validationError != null) {
                         Text(
                             text = validationError!!,
@@ -504,7 +594,7 @@ fun JoinSquadScreen(
                                 fontSize = 13.sp
                             )
                             Text(
-                                text = "Allow Bluetooth, Wi-Fi, GPS & Mic to connect offline.",
+                                text = "Bluetooth • Wi-Fi • GPS • Mic",
                                 color = SquadColors.TextMuted,
                                 fontSize = 11.sp
                             )
@@ -610,6 +700,14 @@ fun JoinSquadScreen(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
+    }
+
+    if (showQrDialog) {
+        ShowSquadQrDialog(
+            squadCode = squadCode.trim().ifEmpty { "SQUAD-01" },
+            mode = selectedMode,
+            onDismiss = { showQrDialog = false }
+        )
     }
 }
 

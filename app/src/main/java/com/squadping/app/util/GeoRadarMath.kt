@@ -118,6 +118,17 @@ object GeoRadarMath {
         }
     }
 
+    /**
+     * Trimmed-median smoothing over recent BLE RSSI samples to prevent +/-10 dBm indoor spikes.
+     */
+    fun smoothRssi(samples: List<Int>): Int? {
+        if (samples.isEmpty()) return null
+        if (samples.size <= 2) return samples.sum() / samples.size
+        val sorted = samples.sorted()
+        val trimmed = if (sorted.size >= 5) sorted.subList(1, sorted.size - 1) else sorted
+        return trimmed.sum() / trimmed.size
+    }
+
     fun isMemberLeftBehind(
         distanceMeters: Double,
         maxGapMeters: Int,

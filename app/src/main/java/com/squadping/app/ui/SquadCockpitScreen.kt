@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Close
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Send
@@ -105,6 +107,7 @@ fun SquadCockpitScreen(
     onToggleRadioFx: () -> Unit,
     onToggleVoiceMute: () -> Unit,
     onToggleAllowBuzz: () -> Unit,
+    onToggleBluetoothMic: () -> Unit,
     onPinCurrentSpot: () -> Unit,
     onToggleTrackPin: () -> Unit,
     onClearPinnedSpot: () -> Unit,
@@ -134,6 +137,7 @@ fun SquadCockpitScreen(
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var showBeaconOverlay by rememberSaveable { mutableStateOf(false) }
     var showControlsSheet by rememberSaveable { mutableStateOf(false) }
+    var showQrDialog by rememberSaveable { mutableStateOf(false) }
     var showSosDialog by rememberSaveable { mutableStateOf(false) }
     var showExitDialog by rememberSaveable { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PendingDeleteTarget?>(null) }
@@ -142,6 +146,7 @@ fun SquadCockpitScreen(
     BackHandler(enabled = true) {
         when {
             showBeaconOverlay -> showBeaconOverlay = false
+            showQrDialog -> showQrDialog = false
             showControlsSheet -> showControlsSheet = false
             pendingDelete != null -> pendingDelete = null
             showSosDialog -> showSosDialog = false
@@ -474,6 +479,7 @@ fun SquadCockpitScreen(
                             trackedMemberId = uiState.trackedMemberId,
                             savedPin = uiState.savedPin,
                             isTrackingPin = uiState.isTrackingPin,
+                            breadcrumbs = uiState.breadcrumbs,
                             onSelectTrackedMember = onSelectTrackedMember,
                             onToggleTrackPin = onToggleTrackPin,
                             onBuzzMember = onBuzzMember,
@@ -698,14 +704,21 @@ fun SquadCockpitScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val channelBusyByPeer = !uiState.isTransmittingVoice &&
+                            uiState.activeSpeakerId != null &&
+                            uiState.activeSpeakerId != config?.riderId
+
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(dockHeight)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
-                                    if (uiState.isTransmittingVoice) SquadColors.AlertCrimson.copy(alpha = 0.25f)
-                                    else SquadColors.Platinum
+                                    when {
+                                        uiState.isTransmittingVoice -> SquadColors.AlertCrimson.copy(alpha = 0.25f)
+                                        channelBusyByPeer -> SquadColors.WarningAmber.copy(alpha = 0.22f)
+                                        else -> SquadColors.Platinum
+                                    }
                                 )
                                 .pointerInput(uiState.isVoiceLocked) {
                                     detectTapGestures(
@@ -737,7 +750,11 @@ fun SquadCockpitScreen(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val contentTint = if (uiState.isTransmittingVoice) SquadColors.TextPrimary else SquadColors.Background
+                                val contentTint = when {
+                                    uiState.isTransmittingVoice -> SquadColors.TextPrimary
+                                    channelBusyByPeer -> SquadColors.WarningAmber
+                                    else -> SquadColors.Background
+                                }
                                 Icon(
                                     imageVector = Icons.Rounded.Mic,
                                     contentDescription = "Push to Talk",
@@ -749,6 +766,7 @@ fun SquadCockpitScreen(
                                     text = when {
                                         uiState.isVoiceLocked -> "Mic Locked • Tap to Stop"
                                         uiState.isTransmittingVoice -> "Speaking..."
+                                        channelBusyByPeer -> "Busy (${uiState.activeSpeakerName ?: "Peer"})"
                                         else -> "Hold to Talk"
                                     },
                                     color = contentTint,
@@ -814,6 +832,15 @@ fun SquadCockpitScreen(
             )
         }
 
+        // Offline Squad QR Dialog
+        if (showQrDialog && config != null) {
+            ShowSquadQrDialog(
+                squadCode = config.normalizedCode,
+                mode = config.mode,
+                onDismiss = { showQrDialog = false }
+            )
+        }
+
         // Sleek Controls & Privacy Dialog
         if (showControlsSheet && config != null) {
             Dialog(onDismissRequest = { showControlsSheet = false }) {
@@ -824,7 +851,9 @@ fun SquadCockpitScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(20.dp),
+                        modifier = Modifier
+                            .padding(20.dp)
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Row(
@@ -876,6 +905,13 @@ fun SquadCockpitScreen(
                             subtitle = "Silence live speaker; voice clips still save for later.",
                             checked = uiState.isVoiceMuted,
                             onCheckedChange = { onToggleVoiceMute() }
+                        )
+
+                        ControlToggleRow(
+                            title = "Bluetooth Headset Mic",
+                            subtitle = "Use helmet intercom or earbuds for voice and button PTT.",
+                            checked = uiState.useBluetoothHeadsetMic,
+                            onCheckedChange = { onToggleBluetoothMic() }
                         )
 
                         // Offline Parked Bike / Gate / Camp Spot Pin
@@ -980,7 +1016,7 @@ fun SquadCockpitScreen(
                             Surface(
                                 onClick = {
                                     showControlsSheet = false
-                                    showBeaconOverlay = true
+                                    showQrDialog = true
                                 },
                                 color = SquadColors.SurfaceElevated,
                                 border = BorderStroke(1.dp, SquadColors.Border),
@@ -994,14 +1030,14 @@ fun SquadCockpitScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Flare,
+                                        imageVector = Icons.Rounded.QrCode2,
                                         contentDescription = null,
                                         tint = SquadColors.AccentSoft,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Screen Beacon",
+                                        text = "Show QR",
                                         color = SquadColors.TextPrimary,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -1041,6 +1077,39 @@ fun SquadCockpitScreen(
                                         maxLines = 1
                                     )
                                 }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                showControlsSheet = false
+                                showBeaconOverlay = true
+                            },
+                            color = SquadColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, SquadColors.Border),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Flare,
+                                    contentDescription = null,
+                                    tint = SquadColors.AccentSoft,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Screen Beacon (Crowd Finder)",
+                                    color = SquadColors.TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

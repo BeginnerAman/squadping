@@ -31,6 +31,7 @@ import com.google.android.gms.nearby.connection.Payload
 import com.google.android.gms.nearby.connection.PayloadCallback
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import com.google.android.gms.nearby.connection.Strategy
+import com.squadping.app.audio.HeadsetPttController
 import com.squadping.app.audio.WalkieTalkieAudioEngine
 import com.squadping.app.model.DeleteTargetKind
 import com.squadping.app.model.ProximityTier
@@ -94,6 +95,9 @@ class MeshSquadManager(private val appContext: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val connectionsClient: ConnectionsClient = Nearby.getConnectionsClient(appContext)
     private val audioEngine = WalkieTalkieAudioEngine()
+    private val headsetPttController = HeadsetPttController(appContext) {
+        scope.launch { toggleTalkFromHeadset() }
+    }
 
     private val _uiState = MutableStateFlow(SquadUiState())
     val uiState: StateFlow<SquadUiState> = _uiState.asStateFlow()
@@ -384,6 +388,7 @@ class MeshSquadManager(private val appContext: Context) {
         startSensorsAndLocation()
         startNearbyMesh(config)
         bleTracker.start(config.bleChannelHash, config.riderId.hashCode(), highPrecision = false)
+        headsetPttController.start()
         startBeaconLoop()
         startWatchdogLoop()
     }
@@ -391,6 +396,8 @@ class MeshSquadManager(private val appContext: Context) {
     fun stopSquad() {
         stopVoiceTransmission(playBeep = false)
         audioEngine.stopReplay()
+        audioEngine.configureBluetoothScoMic(appContext, false)
+        headsetPttController.stop()
         beaconJob?.cancel()
         beaconJob = null
         watchdogJob?.cancel()
@@ -460,6 +467,22 @@ class MeshSquadManager(private val appContext: Context) {
 
     fun toggleVoiceMute() {
         _uiState.update { it.copy(isVoiceMuted = !it.isVoiceMuted) }
+    }
+
+    fun toggleBluetoothHeadsetMic() {
+        val next = !_uiState.value.useBluetoothHeadsetMic
+        audioEngine.configureBluetoothScoMic(appContext, next)
+        _uiState.update { it.copy(useBluetoothHeadsetMic = next) }
+    }
+
+    fun toggleTalkFromHeadset() {
+        val state = _uiState.value
+        if (!state.isActive) return
+        if (state.isTransmittingVoice) {
+            stopVoiceTransmission(playBeep = true)
+        } else {
+            startVoiceTransmission(lockMode = true)
+        }
     }
 
     fun pinCurrentSpot(label: String = "Pinned Spot") {
@@ -575,6 +598,24 @@ class MeshSquadManager(private val appContext: Context) {
         val config = state.config ?: return
         if (!state.isActive) return
 
+        // Half-duplex guard: prevent two voices garbling the mesh channel simultaneously
+        if (state.activeSpeakerId != null && state.activeSpeakerId != config.riderId) {
+            val now = System.currentTimeMillis()
+            scope.launch(Dispatchers.IO) { audioEngine.playChannelBusyTone(scope) }
+            _uiState.update {
+                it.copy(
+                    latestAlert = SquadAlert(
+                        id = "busy_$now",
+                        senderName = "Radio",
+                        message = "Channel busy: ${state.activeSpeakerName ?: "Friend"} is speaking",
+                        isUrgent = false,
+                        timestampMs = now
+                    )
+                )
+            }
+            return
+        }
+
         val sessionId = nextMsgId()
         synchronized(voiceBufferLock) {
             currentVoiceSessionId = sessionId
@@ -583,6 +624,7 @@ class MeshSquadManager(private val appContext: Context) {
         if (state.radioFxEnabled) {
             scope.launch(Dispatchers.IO) { audioEngine.playRadioKeyDown(scope) }
         }
+        headsetPttController.updateTransmitting(true)
         _uiState.update { it.copy(isTransmittingVoice = true, isVoiceLocked = lockMode, micLevel = 0.08f) }
 
         audioEngine.startRecording(
@@ -638,6 +680,7 @@ class MeshSquadManager(private val appContext: Context) {
                 audioEngine.playRogerBeep(withRadioSquelch = state.radioFxEnabled, scope = scope)
             }
         }
+        headsetPttController.updateTransmitting(false)
         _uiState.update { it.copy(isTransmittingVoice = false, isVoiceLocked = false, micLevel = 0f) }
     }
 
@@ -1047,7 +1090,7 @@ class MeshSquadManager(private val appContext: Context) {
                         acc.stream.write(packet.pcmAudio)
                     }
                 }
-                _uiState.update { it.copy(activeSpeakerName = packet.callsign) }
+                _uiState.update { it.copy(activeSpeakerId = packet.originId, activeSpeakerName = packet.callsign) }
                 speakerClearJob?.cancel()
                 speakerClearJob = scope.launch {
                     delay(850L)
@@ -1057,7 +1100,7 @@ class MeshSquadManager(private val appContext: Context) {
                             audioEngine.playRogerBeep(withRadioSquelch = true, scope = scope)
                         }
                     }
-                    _uiState.update { it.copy(activeSpeakerName = null) }
+                    _uiState.update { it.copy(activeSpeakerId = null, activeSpeakerName = null) }
                 }
             }
             is MeshPacket.Chat -> {

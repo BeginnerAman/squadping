@@ -31,19 +31,20 @@ Choose a mode on the home screen and the interface adapts its quick signals and 
 
 ### 2. Multi-Hop Offline Walkie-Talkie
 - **Push-to-Talk (PTT) and Mic Lock:** Hold to talk like a classic radio, or lock the mic hands-free when mounted on handlebars.
-- **Live Mic Level Meter:** Real-time RMS audio meter inside the talk button confirms your microphone is capturing audio.
-- **Voice Clip Replay:** Automatically saves recent voice turns (up to 8 clips in memory) so you can replay anything missed in wind or crowd noise.
-- **Radio Sound FX & Mute Mode:** Synthesized squelch click and roger beep on key press/release, plus an option to mute live speaker playback while still saving incoming clips for later.
+- **Half-Duplex Channel Busy Guard:** Prevents two friends from talking over each other at once, displaying the active speaker's name and playing a gentle busy tone.
+- **4:1 Compressed Voice (IMA-ADPCM):** Compresses 8 kHz PCM audio from 16 KB/s down to ~4 KB/s in pure Kotlin for cleaner multi-hop delivery and longer range.
+- **Bluetooth Headset Mic and Button PTT:** Route audio through connected Bluetooth intercoms or earbuds and trigger PTT with hardware media/hook buttons via Android `MediaSession`.
+- **Voice Clip Replay and Radio FX:** Automatically saves recent voice turns (up to 8 clips in memory) with synthesized squelch click, roger beep, and mute mode.
 
-### 3. Auto-Zoom Radar and Precision Lock-On Finder
-- **Live Squad Compass:** Uses offline GPS satellites and your phone's rotation sensor to plot every member relative to your heading, with automatic range scaling (50 m up to 2000 m).
+### 3. Auto-Zoom Radar, Breadcrumb Trail, and Precision Finder
+- **Live Squad Compass and Trail:** Uses offline GPS satellites and your phone's rotation sensor to plot every member relative to your heading, plus a dashed path trail showing where you have traveled.
 - **Tap to Lock-On:** Tap any friend dot or peer card to switch into Precision Lock-On mode with a rotating direction arrow and distance readout.
-- **Indoor and Close-Range BLE Proximity:** Pairs GPS with a lightweight Bluetooth Low Energy (BLE) RSSI beacon so the finder transitions through proximity tiers (`FAR`, `APPROACHING`, `CLOSE`, `ARRIVED`) with subtle haptic ticks and an arrival chime.
+- **Smoothed BLE Close-Range Proximity:** Pairs GPS with a Bluetooth Low Energy (BLE) RSSI beacon filtered across a 5-sample trimmed window so indoor proximity tiers (`FAR`, `APPROACHING`, `CLOSE`, `ARRIVED`) stay steady without distance jumps.
 - **Offline Pin Spot:** Save your parked bike, entry gate, or campsite location (guarded by an outdoor GPS accuracy check of 25 m or better) and navigate straight back to it offline.
 
-### 4. Offline Group Chat with Unsend
-- Send text messages across direct or multi-hop peers with zero internet.
-- Long-press or tap delete on any message or voice clip you sent to choose **Delete for Me** or **Delete for Everyone** (broadcasts a delete packet across the mesh).
+### 4. Instant Offline QR Join and Group Chat
+- **Offline QR Show and Scan:** Generate and scan squad channel + mode QR codes completely offline using ZXing + CameraX (with on-demand camera permission only when scanning).
+- **Group Chat with Unsend:** Send text messages across direct or multi-hop peers with zero internet, and choose **Delete for Me** or **Delete for Everyone** on any sent message or voice clip.
 
 ### 5. Crowd Beacon, Opt-In Buzz, and Emergency SOS
 - **Find-Friend Screen Beacon:** Flashes a full-screen synchronized color derived from your Squad Channel Code so friends can spot each other in dark crowds.
@@ -59,8 +60,8 @@ flowchart LR
     UI["Jetpack Compose HUD (Radar, Chat, PTT)"] <--> State["StateFlow (SquadUiState)"]
     State <--> Mgr["MeshSquadManager"]
     Mgr <--> Nearby["Nearby Connections (BLE and Wi-Fi Direct)"]
-    Mgr <--> BLE["BleProximityTracker (RSSI Beacon and Scanner)"]
-    Mgr <--> Audio["WalkieTalkieAudioEngine (8 kHz PCM and Synth FX)"]
+    Mgr <--> BLE["BleProximityTracker (5-Sample Smoothed RSSI)"]
+    Mgr <--> Audio["WalkieTalkieAudioEngine (IMA-ADPCM, BT SCO, MediaSession)"]
     Mgr <--> Sensors["LocationManager and SensorManager (GPS and Compass)"]
     Service["SquadForegroundService (ConnectedDevice, Mic, Location)"] --> Mgr
 ```
@@ -78,15 +79,15 @@ Instead of verbose JSON, SquadPing encodes packets into compact big-endian byte 
 | :--- | :---: | :--- |
 | **Beacon** | `1` | Latitude, longitude, speed (km/h), battery %, `allowBuzz` flag, timestamp |
 | **Signal** | `2` | Signal ordinal (`QUICK_ONE..FOUR`, `SOS_EMERGENCY`, `BUZZ_NUDGE`), target ID, timestamp |
-| **Voice** | `3` | `sessionId` (shared across one PTT turn for clip grouping & delete) + 8 kHz 16-bit PCM chunk |
+| **Voice (Legacy & ADPCM)** | `3`, `6` | `sessionId` (shared across one PTT turn) + 4:1 IMA-ADPCM (`~4 KB/s`) or raw PCM audio |
 | **Chat** | `4` | Timestamp + UTF-8 bounded text (up to 512 bytes, safe multi-byte truncation) |
 | **Delete** | `5` | Target kind (`CHAT` or `VOICE_CLIP`) + target ID (verified against original `originId`) |
 
 ### Audio Pipeline Efficiency
-- Captures and plays **8 kHz, 16-bit mono PCM** (`3200` bytes per `200 ms` packet = `16 KB/s`), keeping voice small enough to hop smoothly over BLE and Wi-Fi Direct links.
-- Enables hardware `NoiseSuppressor` when available on the device.
-- Automatically pauses and flushes `AudioTrack` after `1.5 seconds` of silence so the audio DSP can enter low-power sleep.
-- Synthesizes all radio clicks, roger beeps, proximity ticks, arrival chimes, and the 4-pulse SOS siren mathematically using sine waves (`kotlin.math.sin`) with zero bundled audio files.
+- Captures **8 kHz, 16-bit mono PCM** and compresses it 4:1 via pure-Kotlin **`ImaAdpcmCodec`** (`~4 KB/s`), slashing BLE and Wi-Fi Direct airtime while keeping decode overhead near zero.
+- Supports optional **Bluetooth SCO** headset microphone routing and **`MediaSession`** hardware button PTT for helmet intercoms and earbuds.
+- Enables hardware `NoiseSuppressor` when available, and pauses/flushes `AudioTrack` after `1.5 seconds` of silence so the audio DSP enters low-power sleep.
+- Synthesizes all radio clicks, channel busy beeps, roger beeps, proximity ticks, arrival chimes, and the 4-pulse SOS siren mathematically using sine waves (`kotlin.math.sin`) with zero bundled audio files.
 
 ### GPS Accuracy and Battery Discipline
 - **Location Filtering:** Blocks coarse `NETWORK_PROVIDER` (cell-tower / Wi-Fi) jumps whenever an active `GPS_PROVIDER` fix is present, and drops high-error spikes above 35 m.
@@ -100,12 +101,13 @@ Instead of verbose JSON, SquadPing encodes packets into compact big-endian byte 
 - **Language:** Kotlin 2.0.21
 - **UI Framework:** Jetpack Compose + Material 3 (Compose BOM `2024.11.00`), Edge-to-Edge with `WindowInsets.safeDrawing` and `adjustResize`
 - **Offline P2P Mesh:** Google Play Services Nearby Connections (`19.3.0`)
-- **Close-Range Proximity:** Android `BluetoothLeAdvertiser` and `BluetoothLeScanner`
-- **Audio & DSP:** Android `AudioRecord`, `AudioTrack`, `NoiseSuppressor`
+- **Close-Range Proximity:** Android `BluetoothLeAdvertiser` and `BluetoothLeScanner` with trimmed-mean RSSI smoothing
+- **Offline QR:** CameraX (`1.4.0`) + ZXing Core (`3.5.3`) with zero Play Services model download
+- **Audio & DSP:** Android `AudioRecord`, `AudioTrack`, `NoiseSuppressor`, `MediaSession`, Bluetooth SCO, and pure-Kotlin `ImaAdpcmCodec`
 - **Location & Orientation:** Android `LocationManager` (`GPS_PROVIDER`) and `SensorManager` (`TYPE_ROTATION_VECTOR`)
 - **Concurrency:** Kotlin Coroutines & `StateFlow`
-- **Testing:** JUnit 4 unit tests covering spherical radar geometry, BLE proximity tiers, binary packet round-trips, UTF-8 bounds, and channel normalization
-- **CI/CD & Optimization:** GitHub Actions (`JDK 17`, `Gradle 8.10.2`), R8 code minification and resource shrinking producing a ~1.4 MB release APK (`SquadPing.apk`)
+- **Testing:** JUnit 4 unit tests covering spherical radar geometry, RSSI smoothing, ADPCM voice codec, offline QR payload parsing, binary packet round-trips, UTF-8 bounds, and channel normalization
+- **CI/CD & Optimization:** GitHub Actions (`JDK 17`, `Gradle 8.10.2`), R8 code minification and resource shrinking producing a minified release APK (`SquadPing.apk`)
 
 ---
 
@@ -139,20 +141,24 @@ app/src/main/java/com/squadping/app/
   MainActivity.kt                    # Activity lifecycle, permissions, edge-to-edge, session persistence
   model/SquadModels.kt               # Modes, signals, state models, SavedSpotPin, channel hashing
   mesh/
-    PacketCodec.kt                   # Compact binary encoder/decoder (Beacon, Signal, Voice, Chat, Delete)
-    MeshSquadManager.kt              # Nearby P2P mesh, multi-hop relay, retry/watchdog, GPS filter, buzz/SOS
-    BleProximityTracker.kt           # BLE manufacturer-data advertiser & RSSI scanner
+    PacketCodec.kt                   # Compact binary encoder/decoder (Beacon, Signal, Voice/ADPCM, Chat, Delete)
+    MeshSquadManager.kt              # Nearby P2P mesh, multi-hop relay, half-duplex guard, GPS filter, buzz/SOS
+    BleProximityTracker.kt           # BLE manufacturer-data advertiser & 5-sample smoothed RSSI scanner
   audio/
-    WalkieTalkieAudioEngine.kt       # 8 kHz PCM capture/playback, RMS meter, clip replay, synth tones
+    ImaAdpcmCodec.kt                 # Pure-Kotlin 4:1 IMA-ADPCM voice codec (16 KB/s to ~4 KB/s)
+    HeadsetPttController.kt          # MediaSession hardware button listener for Bluetooth/helmet PTT
+    WalkieTalkieAudioEngine.kt       # 8 kHz capture/playback, BT SCO routing, clip replay, synth tones
   service/
     SquadForegroundService.kt        # Background foreground service & high-priority SOS notification
   util/
-    GeoRadarMath.kt                  # Haversine distance, bearing, auto-zoom steps, BLE proximity tiers
+    GeoRadarMath.kt                  # Haversine distance, bearing, RSSI smoothing, auto-zoom, proximity tiers
   ui/
     theme/Theme.kt                   # Midnight Slate, Cobalt Blue & Platinum palette
     theme/SquadIcons.kt              # Monochrome vector icon mappings
-    JoinSquadScreen.kt               # Sticky header, Quick Reconnect, mode grid, onboarding & validation
+    JoinSquadScreen.kt               # Sticky header, Quick Reconnect, QR scan/show, mode grid & onboarding
     SquadCockpitScreen.kt            # Top bar, Radar/Chat tabs, Controls sheet, PTT dock, Delete modal
-    SquadRadarCanvas.kt              # Density-independent radar, Pin marker & Precision Lock-On Compass
+    SquadRadarCanvas.kt              # Density-independent radar, breadcrumb trail, Pin marker & Compass
+    QrCodeUtils.kt                   # Offline ZXing QR generator & payload parser
+    QrScannerDialog.kt               # Offline CameraX + ZXing QR scanner dialog
     BeaconOverlay.kt                 # Full-screen synchronized squad color beacon
 ```
